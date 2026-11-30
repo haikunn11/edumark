@@ -35,25 +35,51 @@ def _tiny_jpeg_bytes(color=(240, 240, 240)) -> bytes:
 
 
 def test_v82_01_admin_guards_and_local_folder_blocked_in_staging(monkeypatch):
+    import uuid
+    from fastapi.testclient import TestClient
+    from backend.app.main import app as fastapi_app
+    from backend.app.services import auth_service
+
     monkeypatch.setattr(settings, "ADMIN_API_TOKEN", "tok-123")
     monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(settings, "AUTH_DISABLED_LOCAL", False)
+    monkeypatch.setattr(settings, "BOOTSTRAP_ADMIN_EMAIL", "v82admin@edumark.edu")
+    monkeypatch.setattr(settings, "BOOTSTRAP_ADMIN_PASSWORD", "V82!AdminStrong#2026")
+    auth_service.ensure_bootstrap_admin()
+
+    # Unauthenticated requests in staging must return 401 AUTH_REQUIRED
+    for ep in ("/api/v1/auth/providers/accounts", "/api/v1/auth/providers/logs", "/api/v1/system/mobile-access"):
+        assert client.get(ep).status_code == 401
+
+    sec_client = TestClient(fastapi_app, base_url="https://testserver")
+    r_log = sec_client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "v82admin@edumark.edu",
+            "password": "V82!AdminStrong#2026",
+            "device_id": str(uuid.uuid4()),
+            "device_label": "v82 Test",
+        },
+    )
+    assert r_log.status_code == 200
+    csrf = r_log.json()["csrf_token"]
 
     for ep in ("/api/v1/auth/providers/accounts", "/api/v1/auth/providers/logs", "/api/v1/system/mobile-access"):
-        assert client.get(ep).status_code == 403
-        assert client.get(ep, headers={"X-Admin-Token": "tok-123"}).status_code == 200
+        assert sec_client.get(ep).status_code == 403
+        assert sec_client.get(ep, headers={"X-Admin-Token": "tok-123"}).status_code == 200
 
-    assert client.post(
+    assert sec_client.post(
         "/api/v1/submissions/grade-folder-path",
         json={"folder_path": "d:/some/path"},
-        headers={"X-Admin-Token": "tok-123"},
+        headers={"X-Admin-Token": "tok-123", "X-CSRF-Token": csrf},
     ).status_code == 403
-    assert client.post(
+    assert sec_client.post(
         "/api/v1/submissions/grade-folder-smart-path",
         json={"folder_path": "d:/some/path"},
-        headers={"X-Admin-Token": "tok-123"},
+        headers={"X-Admin-Token": "tok-123", "X-CSRF-Token": csrf},
     ).status_code == 403
 
-    ks = client.get("/api/v1/config/key-status").json()
+    ks = sec_client.get("/api/v1/config/key-status").json()
     assert ks["requires_admin_token"] is True
 
 

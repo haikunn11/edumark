@@ -25,8 +25,30 @@ class EduMarkDatabase:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
             with conn:
                 yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def begin_immediate(self):
+        """Transaction ghi độc quyền (BEGIN IMMEDIATE) chống race condition khi kiểm tra device cap."""
+        conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
         finally:
             conn.close()
 
@@ -106,8 +128,89 @@ class EduMarkDatabase:
                     created_at TEXT NOT NULL,
                     expires_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );
                 """
             )
+            applied = {
+                row["version"]
+                for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+            }
+            if 1 not in applied:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        user_id TEXT PRIMARY KEY,
+                        email_normalized TEXT NOT NULL UNIQUE,
+                        display_name TEXT NOT NULL,
+                        password_hash TEXT NOT NULL,
+                        role TEXT NOT NULL CHECK(role IN ('admin','teacher')),
+                        status TEXT NOT NULL CHECK(status IN ('active','disabled')),
+                        must_change_password INTEGER NOT NULL DEFAULT 1,
+                        max_devices INTEGER NOT NULL DEFAULT 3 CHECK(max_devices BETWEEN 1 AND 20),
+                        is_bootstrap_admin INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS user_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        secret_hash TEXT NOT NULL UNIQUE,
+                        user_id TEXT NOT NULL REFERENCES users(user_id),
+                        device_id TEXT NOT NULL,
+                        csrf_hash TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        last_seen_at TEXT NOT NULL,
+                        expires_at TEXT NOT NULL,
+                        revoked_at TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id, revoked_at);
+                    CREATE TABLE IF NOT EXISTS user_devices (
+                        device_id TEXT NOT NULL,
+                        user_id TEXT NOT NULL REFERENCES users(user_id),
+                        label TEXT NOT NULL,
+                        first_seen_at TEXT NOT NULL,
+                        last_seen_at TEXT NOT NULL,
+                        revoked_at TEXT,
+                        PRIMARY KEY(user_id, device_id)
+                    );
+                    CREATE TABLE IF NOT EXISTS user_ip_allow_rules (
+                        rule_id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                        cidr TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        UNIQUE(user_id, cidr)
+                    );
+                    CREATE TABLE IF NOT EXISTS auth_rate_limits (
+                        key_hash TEXT PRIMARY KEY,
+                        window_started_at TEXT NOT NULL,
+                        failure_count INTEGER NOT NULL,
+                        blocked_until TEXT
+                    );
+                    CREATE TABLE IF NOT EXISTS security_audit_events (
+                        event_id TEXT PRIMARY KEY,
+                        actor_user_id TEXT,
+                        subject_user_id TEXT,
+                        action TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        client_ip TEXT,
+                        created_at TEXT NOT NULL,
+                        details_json TEXT NOT NULL DEFAULT '{}'
+                    );
+                    """
+                )
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (1, datetime.now(timezone.utc).isoformat()),
+                )
+
+    def run_migrations(self) -> list[int]:
+        """Chạy idempotent schema migrations và trả về danh sách version đã áp dụng."""
+        self._init_schema()
+        with self._connect() as conn:
+            rows = conn.execute("SELECT version FROM schema_migrations ORDER BY version ASC").fetchall()
+        return [int(r["version"]) for r in rows]
 
     def ping(self) -> bool:
         try:

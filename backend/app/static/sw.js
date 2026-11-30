@@ -1,5 +1,5 @@
-const CACHE_NAME = 'edumark-pwa-v0.7.0';
-const APP_SHELL = ['/app', '/static/manifest.json', '/static/theme.css', '/static/theme.js'];
+const CACHE_NAME = 'edumark-pwa-v1.0.0';
+const APP_SHELL = ['/app', '/static/manifest.json', '/static/theme.css', '/static/theme.js', '/static/auth.js', '/static/icons/icon-192.png', '/static/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -18,7 +18,14 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET' || event.request.url.includes('/api/')) {
+  const url = new URL(event.request.url);
+  // Tuyệt đối không cache API, auth, hoặc request không phải GET
+  if (
+    event.request.method !== 'GET' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/auth/') ||
+    url.pathname === '/health'
+  ) {
     return;
   }
   event.respondWith(

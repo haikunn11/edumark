@@ -4,11 +4,12 @@ import json
 import os
 import re
 from html import escape as html_escape
-from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel
 
+from backend.app.api.dependencies import require_teacher_or_admin_for_request
 from backend.app.core.config import settings
 from backend.app.core.database import db
 from backend.app.models.schemas import (
@@ -128,7 +129,6 @@ class FillBatchRequest(BaseModel):
     note_col: int | None = None
     auto_append: bool = True
 
-
 class ProviderAccountCreateRequest(BaseModel):
     provider: str
     api_key: str = ""
@@ -148,7 +148,7 @@ class OAuthStartRequest(BaseModel):
     client_id: str = ""
     client_secret: str = ""
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_teacher_or_admin_for_request)])
 
 # Giữ tham chiếu dict để tương thích ngược nếu code ngoài có import trực tiếp
 EXAM_DB: dict[str, ExamRubric] = {}
@@ -442,9 +442,16 @@ def update_api_key(
     req: dict,
     request: Request,
     x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+    session: dict = Depends(require_teacher_or_admin_for_request),
 ) -> dict:
-    """Lưu API Key vào runtime & .env an toàn (giữ nguyên biến môi trường khác)."""
-    _require_admin_guard(x_admin_token)
+    """Lưu API Key vào runtime & .env an toàn (giữ nguyên biến môi trường khác; chỉ admin ở staging/prod)."""
+    if settings.ENVIRONMENT != "local" and session.get("role") != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "ROLE_FORBIDDEN", "message": "Chỉ quản trị viên mới có quyền thay đổi cấu hình API Key."},
+        )
+    if session.get("role") != "admin":
+        _require_admin_guard(x_admin_token)
 
     from backend.app.core.cache import cache
 

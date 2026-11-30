@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import os
 import traceback
 from fastapi import FastAPI, Request
@@ -8,19 +9,43 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from backend.app.core.config import settings
 from backend.app.core.database import db
+from backend.app.core.security import AuthHTTPException
+from backend.app.services import auth_service
 from backend.app.api.routes import router as api_router
 from backend.app.services.provider_auth import sync_active_provider_to_runtime
+from backend.app.api.auth_routes import router as auth_router
+from backend.app.api.admin_routes import router as admin_router
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    settings.validate_deployment_security()
+    auth_service.ensure_bootstrap_admin()
+    yield
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     description="Backbone API phục vụ Hệ thống Chấm bài Tự luận Viết tay Thông minh EduMark AI",
+    lifespan=lifespan,
 )
 
 try:
     sync_active_provider_to_runtime()
 except Exception as _sync_exc:
     print(f"[EduMark Auth Sync Warning] {_sync_exc}")
+
+
+@app.exception_handler(AuthHTTPException)
+async def auth_exception_handler(request: Request, exc: AuthHTTPException):
+    resp = JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=exc.headers,
+    )
+    if exc.clear_session_cookie:
+        resp.delete_cookie(key=settings.SESSION_COOKIE_NAME, path="/")
+    return resp
 
 
 @app.exception_handler(Exception)
@@ -51,6 +76,8 @@ app.add_middleware(
 )
 
 # Đăng ký Router API v1
+app.include_router(auth_router, prefix=settings.API_V1_STR)
+app.include_router(admin_router, prefix=settings.API_V1_STR)
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
 # Cấu hình Static Files cho Giao diện Web & Mobile PWA

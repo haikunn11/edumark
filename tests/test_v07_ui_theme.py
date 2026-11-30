@@ -97,7 +97,7 @@ def test_v7_02_theme_assets_and_service_worker():
     assert "--tw-slate-950: 220 228 236;" in root
     assert "--tw-slate-950: 2 6 23;" in dark
     assert "rgb(var(--tw-" in js.text and "<alpha-value>" in js.text
-    assert "edumark-pwa-v0.7.0" in sw.text
+    assert "edumark-pwa-v1.0.0" in sw.text
     assert "/static/theme.css" in sw.text and "/static/theme.js" in sw.text
 
 
