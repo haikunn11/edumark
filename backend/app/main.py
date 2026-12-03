@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import os
 import traceback
-from fastapi import FastAPI, Request
+from urllib.parse import unquote
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from backend.app.core.config import settings
 from backend.app.core.database import db
+from backend.app.api.manage_routes import manage_router
 from backend.app.api.routes import router as api_router
+from backend.app.services.access_control import evaluate_access
+from backend.app.services.app_distributor import ICON_SIZES, ensure_pwa_icons
 from backend.app.services.provider_auth import sync_active_provider_to_runtime
 
 app = FastAPI(
@@ -17,10 +21,46 @@ app = FastAPI(
     description="Backbone API phục vụ Hệ thống Chấm bài Tự luận Viết tay Thông minh EduMark AI",
 )
 
+static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+os.makedirs(static_dir, exist_ok=True)
+
+try:
+    ensure_pwa_icons(static_dir)
+except Exception as _icon_exc:
+    print(f"[EduMark PWA Icon Warning] {_icon_exc}")
+
 try:
     sync_active_provider_to_runtime()
 except Exception as _sync_exc:
     print(f"[EduMark Auth Sync Warning] {_sync_exc}")
+
+
+_EXACT_EXEMPT_API_SUBPATHS = frozenset(
+    {
+        "/health",
+        "/access/check",
+        "/access/register-device",
+        "/auth/providers/openrouter/callback",
+        "/auth/providers/gemini/callback",
+    }
+)
+
+
+def _should_check_access_guard(path: str, method: str) -> bool:
+    if method.upper() == "OPTIONS":
+        return False
+    api_prefix = settings.API_V1_STR.rstrip("/")
+    if not (path == api_prefix or path.startswith(f"{api_prefix}/")):
+        return False
+    sub_path = path[len(api_prefix) :]
+    norm_sub = sub_path.rstrip("/") or "/"
+    if norm_sub in _EXACT_EXEMPT_API_SUBPATHS:
+        return False
+    if sub_path == "/app" or sub_path.startswith("/app/"):
+        return False
+    if sub_path == "/admin" or sub_path.startswith("/admin/"):
+        return False
+    return True
 
 
 @app.exception_handler(Exception)
@@ -41,6 +81,47 @@ async def global_json_exception_handler(request: Request, exc: Exception):
         },
     )
 
+
+@app.middleware("http")
+async def access_guard_middleware(request: Request, call_next):
+    path = request.url.path
+    if _should_check_access_guard(path, request.method):
+        decision = evaluate_access(
+            request=request,
+            register_if_allowed=True,
+            log_audit=False,
+            db=db,
+        )
+        if not decision["allowed"]:
+            if decision.get("error_code") == "E009":
+                audit_action = "ip_blocked"
+            elif decision.get("device_status") in ("blocked", "pending"):
+                audit_action = "device_blocked"
+            elif not decision.get("access_key_valid", True):
+                audit_action = "key_invalid"
+            else:
+                audit_action = "device_limit"
+
+            raw_key = (
+                request.headers.get("x-access-key")
+                or (unquote(request.cookies.get("em_akey") or "") if hasattr(request, "cookies") else "")
+                or ""
+            ).strip().upper()
+            db.log_access_audit(
+                client_ip=decision["client_ip"],
+                path=path,
+                action=audit_action,
+                reason=decision["message"],
+                device_id=decision["device_id"],
+                access_key_code=raw_key,
+            )
+            return JSONResponse(
+                status_code=int(decision.get("http_status") or 403),
+                content={"detail": decision},
+            )
+    return await call_next(request)
+
+
 origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()] or ["*"]
 app.add_middleware(
     CORSMiddleware,
@@ -50,12 +131,24 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Đăng ký Router API v1
+# Đăng ký Router API v1 (manage_router trước api_router)
+app.include_router(manage_router, prefix=settings.API_V1_STR)
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
+
+# Fallback sinh icon PNG tự động nếu thư mục icons bị xóa lúc runtime
+@app.get("/static/icons/icon-{size}.png")
+def serve_pwa_icon_fallback(size: int) -> FileResponse:
+    if size not in ICON_SIZES:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "E002", "message": f"Kích thước icon {size}px không được hỗ trợ."},
+        )
+    paths = ensure_pwa_icons(static_dir)
+    return FileResponse(paths[size], media_type="image/png")
+
+
 # Cấu hình Static Files cho Giao diện Web & Mobile PWA
-static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-os.makedirs(static_dir, exist_ok=True)
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
 
@@ -75,6 +168,14 @@ def serve_index() -> FileResponse:
     if os.path.exists(index_file):
         return FileResponse(index_file)
     return FileResponse(__file__)
+
+
+@app.get("/install")
+def serve_install_page() -> FileResponse:
+    install_file = os.path.join(static_dir, "install.html")
+    if os.path.exists(install_file):
+        return FileResponse(install_file)
+    return serve_index()
 
 
 @app.get("/app")

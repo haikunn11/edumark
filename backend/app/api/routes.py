@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -352,10 +353,14 @@ def _upsert_env_file(env_path: str, updates: dict[str, str]) -> None:
         f.write("\n".join(new_lines) + "\n")
 
 
+_SAFE_HOST_RE = re.compile(r"^(?:\[[A-Fa-f0-9:.]+\]|[A-Za-z0-9.\-]+)(?::\d{1,5})?$")
+
+
 def _require_admin_guard(x_admin_token: str | None) -> None:
-    if settings.ADMIN_API_TOKEN or settings.ENVIRONMENT != "local":
-        expected = settings.ADMIN_API_TOKEN
-        if not expected or x_admin_token != expected:
+    expected = (settings.ADMIN_API_TOKEN or "").strip()
+    if expected or settings.ENVIRONMENT != "local":
+        provided = (x_admin_token or "").strip()
+        if not expected or not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
             raise HTTPException(
                 status_code=403,
                 detail={"error_code": "E007", "message": "Không có quyền thay đổi cấu hình AI Provider trên môi trường này."},
@@ -365,11 +370,16 @@ def _require_admin_guard(x_admin_token: str | None) -> None:
 def _resolve_public_origin(request: Request) -> str:
     if (settings.PUBLIC_BASE_URL or "").strip():
         return settings.PUBLIC_BASE_URL.strip().rstrip("/")
-    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
-    host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
-    if host and re.fullmatch(r"[A-Za-z0-9.\-:]+", host):
-        scheme = "https" if proto == "https" else (proto if proto in ("http", "https") else request.url.scheme)
-        return f"{scheme}://{host}".rstrip("/")
+    if settings.TRUST_PROXY_HEADERS:
+        proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        xf_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+        if xf_host and _SAFE_HOST_RE.fullmatch(xf_host):
+            scheme = proto if proto in ("http", "https") else request.url.scheme
+            return f"{scheme}://{xf_host}".rstrip("/")
+        if proto in ("http", "https"):
+            host = (request.headers.get("host") or request.url.netloc or "").strip()
+            if host and _SAFE_HOST_RE.fullmatch(host):
+                return f"{proto}://{host}".rstrip("/")
     return str(request.base_url).rstrip("/")
 
 
@@ -546,7 +556,11 @@ def update_exam(exam_id: str, rubric: ExamRubric) -> ExamRubric:
 
 
 @router.delete("/exams/{exam_id}")
-def delete_exam(exam_id: str) -> dict:
+def delete_exam(
+    exam_id: str,
+    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+) -> dict:
+    _require_admin_guard(x_admin_token)
     _validate_safe_id(exam_id, "Mã đề thi")
     if exam_id == "AUTO":
         raise HTTPException(

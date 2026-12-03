@@ -4,10 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#DCE4EC">
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
   <title>EduMark AI - Split-Screen Dashboard Chấm Bài Tự Động</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- v0.7 Floating Cards: bảng màu qua biến CSS + áp theme Sáng/Tối (PHẢI đứng ngay sau Tailwind CDN) -->
   <script src="/static/theme.js"></script>
+  <script src="/static/device-client.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap">
@@ -85,6 +87,7 @@
     <button onclick="openGradebookModal()" class="em-iconbtn" title="Bảng điểm Excel: tạo mới hoặc điền vào file có sẵn"><i class="fa-solid fa-table-cells"></i></button>
     <button onclick="openMobileQrModal()" class="em-iconbtn" title="Quét QR mở App Chụp Bài trên điện thoại (HTTPS)"><i class="fa-solid fa-qrcode"></i></button>
     <a href="/app" class="em-iconbtn" title="Mở chế độ Mobile App Chụp Bài"><i class="fa-solid fa-mobile-screen-button"></i></a>
+    <button id="btn-open-crud-manage" onclick="openCrudManageModal()" class="em-iconbtn" title="Quản trị Hệ thống: Check IP, Giới hạn Thiết bị, CRUD &amp; Cài App"><i class="fa-solid fa-shield-halved"></i></button>
     <button onclick="toggleDarkMode()" class="em-iconbtn" title="Đổi giao diện Sáng / Tối"><i id="dark-icon" class="fa-solid fa-moon"></i></button>
 
     <div class="relative">
@@ -900,14 +903,25 @@
     let serverRequiresAdminToken = false;
 
     function getAdminToken() {
+      if (window.EduMarkAccess && typeof window.EduMarkAccess.getAdminToken === 'function') {
+        return window.EduMarkAccess.getAdminToken();
+      }
       try { return sessionStorage.getItem('edumark_admin_token') || ''; } catch (e) { return ''; }
     }
 
     function saveAdminToken(val) {
-      try {
-        if (val) sessionStorage.setItem('edumark_admin_token', val);
-        else sessionStorage.removeItem('edumark_admin_token');
-      } catch (e) {}
+      if (window.EduMarkAccess && typeof window.EduMarkAccess.setAdminToken === 'function') {
+        window.EduMarkAccess.setAdminToken(val);
+      } else {
+        try {
+          if (val) sessionStorage.setItem('edumark_admin_token', val);
+          else sessionStorage.removeItem('edumark_admin_token');
+        } catch (e) {}
+      }
+      const authInp = document.getElementById('auth-admin-token-input');
+      if (authInp && authInp.value !== (val || '')) authInp.value = val || '';
+      const crudInp = document.getElementById('crud-admin-token-input');
+      if (crudInp && crudInp.value !== (val || '')) crudInp.value = val || '';
     }
 
     function adminHeaders(extra = {}) {
@@ -2019,11 +2033,23 @@
 
     // Keyboard Shortcuts
     window.addEventListener('keydown', (e) => {
-      if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) {
         if (e.key === 'Escape') {
           closeUploadModal();
           closeOverrideModal();
           closeApiKeyModal();
+          if (typeof closeCrudManageModal === 'function') closeCrudManageModal();
+        }
+        return;
+      }
+
+      const crudModalEl = document.getElementById('crud-manage-modal');
+      const gateModalEl = document.getElementById('access-gate-modal');
+      const overlayOpen = (crudModalEl && !crudModalEl.classList.contains('hidden'))
+        || (gateModalEl && !gateModalEl.classList.contains('hidden'));
+      if (overlayOpen) {
+        if (e.key === 'Escape' && crudModalEl && !crudModalEl.classList.contains('hidden')) {
+          closeCrudManageModal();
         }
         return;
       }
@@ -2050,6 +2076,7 @@
         closeUploadModal();
         closeOverrideModal();
         closeApiKeyModal();
+        if (typeof closeCrudManageModal === 'function') closeCrudManageModal();
       }
     });
 
@@ -2193,7 +2220,7 @@
         btn.className = 'px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition flex items-center gap-1.5 ' + (isCurrent
           ? 'bg-emerald-600 text-white border-emerald-400 shadow'
           : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-slate-700');
-        btn.innerHTML = `<span>${rec.student_name}</span><span class="text-[10px] font-mono opacity-80">(${rec.page_count} ảnh · ${rec.ai_total_score}/${rec.total_points}đ)${rotated ? ' 🔄' : ''}</span>`;
+        btn.innerHTML = `<span>${escapeHtml(rec.student_name)}</span><span class="text-[10px] font-mono opacity-80">(${rec.page_count} ảnh · ${rec.ai_total_score}/${rec.total_points}đ)${rotated ? ' 🔄' : ''}</span>`;
         pills.appendChild(btn);
       });
       bar.classList.remove('hidden');
@@ -2335,8 +2362,8 @@
           <img src="${p.url}" class="w-10 h-12 object-cover rounded border border-slate-700 bg-black" />
           <div class="max-w-[130px]">
             <div class="text-[10px] font-bold ${isAct ? 'text-sky-300' : 'text-slate-200'}">Ảnh ${p.page_no}/${currentPages.length}</div>
-            <div class="text-[9px] text-slate-400 font-mono truncate" title="${p.source_file}">${p.source_file}</div>
-            <div class="text-[9px] text-emerald-300 truncate font-semibold" title="${qList}">${qList}</div>
+            <div class="text-[9px] text-slate-400 font-mono truncate" title="${escapeHtml(p.source_file)}">${escapeHtml(p.source_file)}</div>
+            <div class="text-[9px] text-emerald-300 truncate font-semibold" title="${escapeHtml(qList)}">${escapeHtml(qList)}</div>
           </div>
         `;
         strip.appendChild(btn);
@@ -2382,7 +2409,7 @@
       const filterByFile = verifyOnlyActivePage && activePage && currentPages.length > 1;
 
       if (filterByFile) {
-        scopeLabel.innerHTML = `<i class="fa-solid fa-image text-sky-400 mr-1"></i> Ảnh ${activePage.page_no}/${currentPages.length}: <span class="font-mono text-sky-300">${activePage.source_file}</span>`;
+        scopeLabel.innerHTML = `<i class="fa-solid fa-image text-sky-400 mr-1"></i> Ảnh ${activePage.page_no}/${currentPages.length}: <span class="font-mono text-sky-300">${escapeHtml(activePage.source_file)}</span>`;
       } else {
         scopeLabel.innerHTML = `<i class="fa-solid fa-layer-group text-indigo-400 mr-1"></i> Toàn bộ bài nộp (${currentSubmission.extracted_questions.length} câu)`;
       }
@@ -2434,8 +2461,8 @@
             <div class="flex items-center justify-between text-[10px] text-slate-400">
               <div class="flex items-center gap-1.5">
                 <span class="font-mono text-slate-500">Dòng ${l.line_no}</span>
-                <span class="px-1.5 py-0.5 rounded uppercase font-mono text-[9px] ${strike ? 'bg-rose-950 text-rose-300' : 'bg-indigo-950 text-indigo-300'}">${strike ? 'GẠCH BỎ' : l.line_type}</span>
-                ${!filterByFile && l.source_file ? `<button onclick="jumpToSourceFile('${l.source_file.replace(/'/g, "\\'")}')" class="text-[9px] font-mono text-sky-400 hover:underline">${l.source_file.slice(0, 10)}…</button>` : ''}
+                <span class="px-1.5 py-0.5 rounded uppercase font-mono text-[9px] ${strike ? 'bg-rose-950 text-rose-300' : 'bg-indigo-950 text-indigo-300'}">${strike ? 'GẠCH BỎ' : escapeHtml(l.line_type)}</span>
+                ${!filterByFile && l.source_file ? `<button type="button" data-src="${escapeHtml(l.source_file)}" onclick="jumpToSourceFile(this.dataset.src)" class="text-[9px] font-mono text-sky-400 hover:underline max-w-[90px] truncate">${escapeHtml(l.source_file)}</button>` : ''}
               </div>
               <span class="font-mono ${(l.confidence || 0.9) < 0.7 ? 'text-amber-400 font-bold' : 'text-slate-500'}">${Math.round((l.confidence || 0.9) * 100)}%</span>
             </div>
@@ -3047,6 +3074,1378 @@
       box.innerHTML = html;
     }
 
+    // =========================================================================
+    // v0.9 TRUNG TÂM QUẢN TRỊ HỆ THỐNG CRUD 5 TAB & ACCESS GATE (01-CONTRACTS §4.2)
+    // =========================================================================
+    const crudState = {
+      activeTab: 'policy',
+      activeDataSubtab: 'submissions',
+      callerIp: '',
+      securitySettings: {
+        ip_check_mode: 'blacklist',
+        allow_loopback_bypass: true,
+        device_limit_enabled: false,
+        global_max_devices: 5,
+        require_access_key: false,
+        require_device_approval: false,
+        public_apk_url: '',
+      },
+      ipRules: [],
+      editingIpRuleId: null,
+      auditLogs: [],
+      accessKeys: [],
+      editingAccessKeyId: null,
+      devices: [],
+      editingDeviceId: null,
+      submissions: [],
+      selectedSubIds: new Set(),
+      editingSubmissionId: null,
+      exams: [],
+      editingExamId: null,
+      gradebooks: [],
+      editingGradebookId: null,
+      installInfo: null,
+    };
+
+    function unwrapList(payload, candidateKeys) {
+      if (Array.isArray(payload)) return payload;
+      if (payload && typeof payload === 'object') {
+        for (const k of candidateKeys) {
+          if (Array.isArray(payload[k])) return payload[k];
+        }
+      }
+      return [];
+    }
+
+    function fmtShortTime(iso) {
+      if (!iso) return '—';
+      return String(iso).replace('T', ' ').replace(/\.\d+.*$/, '').replace('Z', '').slice(0, 19);
+    }
+
+    function isoToLocalDatetimeInput(isoStr) {
+      try {
+        const raw = String(isoStr || '').trim();
+        if (!raw) return '';
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) return '';
+        const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+        return local.toISOString().slice(0, 16);
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function localDatetimeInputToIso(val) {
+      try {
+        const raw = String(val || '').trim();
+        if (!raw) return '';
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) return '';
+        return d.toISOString();
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function showCrudFeedback(kind, message) {
+      const box = document.getElementById('crud-feedback-banner');
+      if (!box) return;
+      if (!message) {
+        box.classList.add('hidden');
+        return;
+      }
+      const clsMap = {
+        ok: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',
+        warn: 'bg-amber-500/15 border-amber-500/40 text-amber-300',
+        error: 'bg-rose-500/15 border-rose-500/40 text-rose-300',
+      };
+      box.className = `px-3.5 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${clsMap[kind] || clsMap.ok}`;
+      box.innerHTML = `<span>${escapeHtml(message)}</span><button type="button" onclick="showCrudFeedback(null, '')" class="opacity-75 hover:opacity-100"><i class="fa-solid fa-xmark"></i></button>`;
+      box.classList.remove('hidden');
+    }
+
+    async function crudApiRequest(url, options = {}) {
+      const opts = { ...options };
+      const isFormData = typeof FormData !== 'undefined' && opts.body instanceof FormData;
+      const baseHeaders = isFormData ? {} : (opts.body ? { 'Content-Type': 'application/json' } : {});
+      opts.headers = adminHeaders({ ...baseHeaders, ...(opts.headers || {}) });
+
+      const res = await fetch(url, opts);
+      let body = {};
+      const rawText = await res.text();
+      if (rawText) {
+        try { body = JSON.parse(rawText); } catch (e) { body = { raw: rawText }; }
+      }
+      const detail = (body && body.detail && typeof body.detail === 'object') ? body.detail : null;
+      const errCode = (detail && detail.error_code) || body.error_code || '';
+      const errMsg = (detail && detail.message)
+        || (typeof body.detail === 'string' ? body.detail : '')
+        || body.message
+        || (!res.ok ? `Lỗi HTTP ${res.status}` : '');
+
+      const guardPill = document.getElementById('crud-admin-guard-pill');
+      if (!res.ok) {
+        if (res.status === 403 && (errCode === 'E007' || url.startsWith('/api/v1/admin/'))) {
+          if (guardPill) {
+            guardPill.className = 'em-chip em-chip-magenta !h-6 !text-[11px]';
+            guardPill.textContent = 'Cần nhập X-Admin-Token hợp lệ';
+          }
+          const tokInp = document.getElementById('crud-admin-token-input');
+          if (tokInp) tokInp.focus();
+          showCrudFeedback('error', errMsg || 'E007: Server yêu cầu X-Admin-Token hợp lệ để thao tác quản trị.');
+        } else if (res.status === 404 || errCode === 'E002') {
+          showCrudFeedback('warn', errMsg || 'E002: Mục dữ liệu không còn tồn tại — đang làm mới danh sách.');
+        } else {
+          showCrudFeedback('error', errMsg);
+        }
+        const err = new Error(errMsg);
+        err.status = res.status;
+        err.errorCode = errCode;
+        err.payload = body;
+        throw err;
+      }
+
+      if (guardPill && url.startsWith('/api/v1/admin/')) {
+        guardPill.className = 'em-chip em-chip-green !h-6 !text-[11px]';
+        guardPill.textContent = getAdminToken() ? 'Đã mở khóa Token' : 'Quyền Admin Sẵn sàng';
+      }
+      return body;
+    }
+
+    function syncCrudHeaderDeviceBadge() {
+      const didEl = document.getElementById('crud-this-device-id');
+      if (didEl && window.EduMarkAccess) {
+        didEl.textContent = `${window.EduMarkAccess.getDeviceId()} (${window.EduMarkAccess.getDeviceName()})`;
+      }
+      const tokInp = document.getElementById('crud-admin-token-input');
+      if (tokInp) tokInp.value = getAdminToken();
+    }
+
+    function openCrudManageModal(initialTab = null) {
+      const modal = document.getElementById('crud-manage-modal');
+      if (!modal) return;
+      syncCrudHeaderDeviceBadge();
+      showCrudFeedback(null, '');
+      modal.classList.remove('hidden');
+      switchCrudTab(initialTab || crudState.activeTab || 'policy');
+    }
+
+    function closeCrudManageModal() {
+      const modal = document.getElementById('crud-manage-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function applyCrudAdminToken() {
+      const inp = document.getElementById('crud-admin-token-input');
+      const val = inp ? inp.value.trim() : '';
+      saveAdminToken(val);
+      showCrudFeedback('ok', val ? 'Đã lưu Admin Token vào phiên làm việc và tải lại dữ liệu quản trị.' : 'Đã xóa Admin Token khỏi phiên làm việc.');
+      switchCrudTab(crudState.activeTab || 'policy');
+    }
+
+    function clearCrudAdminToken() {
+      saveAdminToken('');
+      const inp = document.getElementById('crud-admin-token-input');
+      if (inp) inp.value = '';
+      showCrudFeedback('warn', 'Đã xóa Admin Token khỏi phiên hiện tại.');
+    }
+
+    function switchCrudTab(tabName) {
+      crudState.activeTab = tabName;
+      const tabs = ['policy', 'ip', 'devices', 'data', 'install'];
+      tabs.forEach((t) => {
+        const panel = document.getElementById(`crud-tab-${t}`);
+        const btn = document.getElementById(`crud-tab-btn-${t}`);
+        if (panel) panel.classList.toggle('hidden', t !== tabName);
+        if (btn) btn.classList.toggle('is-on', t === tabName);
+      });
+      if (tabName === 'policy') loadCrudPolicyOverview();
+      else if (tabName === 'ip') { loadCrudIpRules(); loadCrudAuditLogs(); }
+      else if (tabName === 'devices') { loadCrudAccessKeys(); loadCrudDevices(); }
+      else if (tabName === 'data') switchCrudDataSubtab(crudState.activeDataSubtab || 'submissions');
+      else if (tabName === 'install') loadCrudInstallTab();
+    }
+
+    // ---------------- TAB 1: CHÍNH SÁCH & OVERVIEW ----------------
+    function applySecuritySettingsToForm(st) {
+      if (!st || typeof st !== 'object') return;
+      crudState.securitySettings = {
+        ...crudState.securitySettings,
+        ...st,
+      };
+      const modeSel = document.getElementById('crud-policy-ip-mode');
+      if (modeSel && st.ip_check_mode) modeSel.value = st.ip_check_mode;
+      const loopChk = document.getElementById('crud-policy-loopback');
+      if (loopChk && st.allow_loopback_bypass !== undefined) loopChk.checked = Boolean(st.allow_loopback_bypass);
+      const devLimChk = document.getElementById('crud-policy-device-limit');
+      if (devLimChk && st.device_limit_enabled !== undefined) devLimChk.checked = Boolean(st.device_limit_enabled);
+      const maxDevInp = document.getElementById('crud-policy-global-max');
+      if (maxDevInp && st.global_max_devices !== undefined) maxDevInp.value = Number(st.global_max_devices) || 5;
+      const reqKeyChk = document.getElementById('crud-policy-require-key');
+      if (reqKeyChk && st.require_access_key !== undefined) reqKeyChk.checked = Boolean(st.require_access_key);
+      const reqAppChk = document.getElementById('crud-policy-require-approval');
+      if (reqAppChk && st.require_device_approval !== undefined) reqAppChk.checked = Boolean(st.require_device_approval);
+      const apkUrlInp = document.getElementById('crud-public-apk-url-input');
+      if (apkUrlInp && st.public_apk_url !== undefined) apkUrlInp.value = st.public_apk_url || '';
+    }
+
+    async function loadCrudPolicyOverview() {
+      try {
+        const data = await crudApiRequest('/api/v1/admin/overview');
+        const counts = data.counts || data.entities || data;
+        document.getElementById('crud-stat-exams').textContent = Number(counts.exams ?? 0);
+        document.getElementById('crud-stat-submissions').textContent = Number(counts.submissions ?? 0);
+        document.getElementById('crud-stat-gradebooks').textContent = Number(counts.gradebooks ?? 0);
+        document.getElementById('crud-stat-ip-rules').textContent = Number(counts.ip_rules ?? 0);
+        document.getElementById('crud-stat-keys').textContent = Number(counts.access_keys ?? 0);
+        const actDev = Number(counts.active_devices ?? 0);
+        const totDev = Number(counts.total_devices ?? actDev);
+        document.getElementById('crud-stat-devices').textContent = `${actDev} / ${totDev}`;
+
+        const callerIp = data.caller_ip || data.client_ip || '';
+        if (callerIp) {
+          crudState.callerIp = callerIp;
+          document.getElementById('crud-caller-ip-text').textContent = callerIp;
+          const myIpEl = document.getElementById('crud-this-caller-ip');
+          if (myIpEl) myIpEl.textContent = `IP: ${callerIp}`;
+        }
+
+        const st = data.security_settings || data.settings || await crudApiRequest('/api/v1/admin/security/settings');
+        applySecuritySettingsToForm(st);
+
+        const recentLogs = unwrapList(data, ['recent_logs', 'recent_blocked_logs', 'audit_logs', 'logs']);
+        const recentBox = document.getElementById('crud-policy-recent-logs');
+        if (recentBox) {
+          if (!recentLogs.length) {
+            recentBox.innerHTML = '<div class="text-slate-500 text-xs py-2">Chưa phát sinh sự kiện chặn IP / Thiết bị nào gần đây.</div>';
+          } else {
+            recentBox.innerHTML = recentLogs.slice(0, 6).map((lg) => `
+              <div class="flex items-center justify-between gap-2 py-1.5 border-b border-slate-700/60 last:border-0 text-[11px]">
+                <div class="min-w-0 truncate">
+                  <span class="font-mono font-bold text-sky-300">${escapeHtml(lg.client_ip || '—')}</span>
+                  <span class="mx-1 text-slate-500">·</span>
+                  <span class="font-semibold ${lg.action === 'allowed' ? 'text-emerald-300' : 'text-rose-300'}">${escapeHtml(lg.action || '')}</span>
+                  <span class="ml-1.5 text-slate-400">${escapeHtml(lg.reason || lg.path || '')}</span>
+                </div>
+                <span class="font-mono text-[10px] text-slate-500 shrink-0">${escapeHtml(fmtShortTime(lg.created_at))}</span>
+              </div>
+            `).join('');
+          }
+        }
+      } catch (e) { /* đã hiển thị lỗi qua crudApiRequest */ }
+    }
+
+    async function saveCrudSecurityPolicy() {
+      const maxVal = parseInt(document.getElementById('crud-policy-global-max').value || '5', 10);
+      if (!Number.isFinite(maxVal) || maxVal < 1) {
+        showCrudFeedback('error', 'Số lượng thiết bị tối đa toàn hệ thống phải từ 1 trở lên.');
+        return;
+      }
+      const payload = {
+        ip_check_mode: document.getElementById('crud-policy-ip-mode').value,
+        allow_loopback_bypass: Boolean(document.getElementById('crud-policy-loopback').checked),
+        device_limit_enabled: Boolean(document.getElementById('crud-policy-device-limit').checked),
+        global_max_devices: maxVal,
+        require_access_key: Boolean(document.getElementById('crud-policy-require-key').checked),
+        require_device_approval: Boolean(document.getElementById('crud-policy-require-approval').checked),
+        public_apk_url: (document.getElementById('crud-public-apk-url-input')?.value || crudState.securitySettings.public_apk_url || '').trim(),
+      };
+      try {
+        const res = await crudApiRequest('/api/v1/admin/security/settings', {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        const saved = res.security_settings || res.settings || res;
+        applySecuritySettingsToForm(saved);
+        showCrudFeedback('ok', res.message || 'Đã lưu cấu hình Chính sách Check IP & Giới hạn Thiết bị thành công!');
+        loadCrudPolicyOverview();
+      } catch (e) { /* handled */ }
+    }
+
+    async function resolveCallerIpFallback() {
+      if (crudState.callerIp) return crudState.callerIp;
+      try {
+        const res = await fetch('/api/v1/access/check');
+        const chk = await res.json();
+        if (chk && chk.client_ip) {
+          crudState.callerIp = chk.client_ip;
+          document.getElementById('crud-caller-ip-text').textContent = chk.client_ip;
+          return chk.client_ip;
+        }
+      } catch (e) {}
+      return '';
+    }
+
+    async function whitelistCallerIpNow() {
+      const ip = await resolveCallerIpFallback();
+      if (!ip) {
+        showCrudFeedback('error', 'Không xác định được địa chỉ IP hiện tại để thêm vào Whitelist.');
+        return;
+      }
+      try {
+        await crudApiRequest('/api/v1/admin/ip-rules', {
+          method: 'POST',
+          body: JSON.stringify({
+            ip_or_cidr: ip,
+            rule_type: 'allow',
+            label: 'IP Quản trị viên của tôi',
+            is_active: true,
+          }),
+        });
+        showCrudFeedback('ok', `Đã thêm IP hiện tại (${ip}) vào danh sách cho phép (Allow / Whitelist)!`);
+        loadCrudPolicyOverview();
+      } catch (e) { /* handled */ }
+    }
+
+    // ---------------- TAB 2: CHECK IP (CRUD & AUDIT LOGS) ----------------
+    async function fillMyIpToRuleForm() {
+      const ip = await resolveCallerIpFallback();
+      if (ip) {
+        document.getElementById('crud-ip-cidr-input').value = ip;
+        document.getElementById('crud-ip-type-input').value = 'allow';
+        if (!document.getElementById('crud-ip-label-input').value) {
+          document.getElementById('crud-ip-label-input').value = 'IP máy quản trị';
+        }
+      }
+    }
+
+    function resetIpRuleForm() {
+      crudState.editingIpRuleId = null;
+      document.getElementById('crud-ip-cidr-input').value = '';
+      document.getElementById('crud-ip-type-input').value = 'block';
+      document.getElementById('crud-ip-label-input').value = '';
+      document.getElementById('crud-ip-expires-input').value = '';
+      document.getElementById('crud-ip-submit-btn').innerHTML = '<i class="fa-solid fa-plus"></i><span>Thêm quy tắc IP</span>';
+      document.getElementById('crud-ip-cancel-btn').classList.add('hidden');
+    }
+
+    function startEditIpRule(idx) {
+      const r = crudState.ipRules[idx];
+      if (!r) return;
+      crudState.editingIpRuleId = r.rule_id;
+      document.getElementById('crud-ip-cidr-input').value = r.ip_or_cidr || '';
+      document.getElementById('crud-ip-type-input').value = r.rule_type || 'block';
+      document.getElementById('crud-ip-label-input').value = r.label || '';
+      document.getElementById('crud-ip-expires-input').value = isoToLocalDatetimeInput(r.expires_at);
+      document.getElementById('crud-ip-submit-btn').innerHTML = '<i class="fa-solid fa-floppy-disk"></i><span>Cập nhật quy tắc</span>';
+      document.getElementById('crud-ip-cancel-btn').classList.remove('hidden');
+    }
+
+    async function submitCrudIpRule() {
+      const ipOrCidr = document.getElementById('crud-ip-cidr-input').value.trim();
+      const ruleType = document.getElementById('crud-ip-type-input').value;
+      const label = document.getElementById('crud-ip-label-input').value.trim();
+      const rawExp = document.getElementById('crud-ip-expires-input').value.trim();
+      const expiresAt = localDatetimeInputToIso(rawExp);
+
+      if (!ipOrCidr) {
+        showCrudFeedback('error', 'Vui lòng nhập địa chỉ IP đơn hoặc dải mạng CIDR (VD: 203.113.148.0/24).');
+        return;
+      }
+      const payload = { ip_or_cidr: ipOrCidr, rule_type: ruleType, label, expires_at: expiresAt, is_active: true };
+      try {
+        if (crudState.editingIpRuleId) {
+          await crudApiRequest(`/api/v1/admin/ip-rules/${encodeURIComponent(crudState.editingIpRuleId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          });
+          showCrudFeedback('ok', `Đã cập nhật quy tắc IP ${ipOrCidr}.`);
+        } else {
+          await crudApiRequest('/api/v1/admin/ip-rules', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          showCrudFeedback('ok', `Đã thêm quy tắc ${ruleType.toUpperCase()} cho ${ipOrCidr}.`);
+        }
+        resetIpRuleForm();
+        loadCrudIpRules();
+      } catch (e) {
+        if (e.status === 404) { resetIpRuleForm(); loadCrudIpRules(); }
+      }
+    }
+
+    async function toggleCrudIpRuleActive(idx) {
+      const r = crudState.ipRules[idx];
+      if (!r) return;
+      try {
+        await crudApiRequest(`/api/v1/admin/ip-rules/${encodeURIComponent(r.rule_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: !Boolean(r.is_active) }),
+        });
+        loadCrudIpRules();
+      } catch (e) {
+        if (e.status === 404) loadCrudIpRules();
+      }
+    }
+
+    async function deleteCrudIpRule(idx) {
+      const r = crudState.ipRules[idx];
+      if (!r) return;
+      if (!confirm(`Xóa quy tắc IP "${r.ip_or_cidr}" (${r.rule_type})?`)) return;
+      try {
+        await crudApiRequest(`/api/v1/admin/ip-rules/${encodeURIComponent(r.rule_id)}`, { method: 'DELETE' });
+        showCrudFeedback('ok', `Đã xóa quy tắc IP ${r.ip_or_cidr}.`);
+        if (crudState.editingIpRuleId === r.rule_id) resetIpRuleForm();
+        loadCrudIpRules();
+      } catch (e) {
+        if (e.status === 404) loadCrudIpRules();
+      }
+    }
+
+    async function loadCrudIpRules() {
+      const filterVal = document.getElementById('crud-ip-filter-select')?.value || '';
+      const tbody = document.getElementById('crud-ip-rules-tbody');
+      if (!tbody) return;
+      try {
+        const url = `/api/v1/admin/ip-rules${filterVal ? '?rule_type=' + encodeURIComponent(filterVal) : ''}`;
+        const data = await crudApiRequest(url);
+        crudState.ipRules = unwrapList(data, ['ip_rules', 'rules', 'items']);
+        if (!crudState.ipRules.length) {
+          tbody.innerHTML = '<tr><td colspan="6" class="text-center py-6 text-slate-500 text-xs">Chưa có quy tắc IP/CIDR nào.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = crudState.ipRules.map((r, idx) => {
+          const isAllow = r.rule_type === 'allow';
+          const isOn = Boolean(r.is_active);
+          return `<tr class="border-b border-slate-700/60 hover:bg-slate-800/60 ${isOn ? '' : 'opacity-60'}">
+            <td class="py-2 px-2.5 font-mono font-bold text-xs text-slate-100">${escapeHtml(r.ip_or_cidr)}</td>
+            <td class="py-2 px-2">
+              <span class="em-chip !h-6 !px-2.5 !text-[11px] ${isAllow ? 'em-chip-green' : 'em-chip-magenta'}">${isAllow ? 'ALLOW' : 'BLOCK'}</span>
+            </td>
+            <td class="py-2 px-2 text-xs text-slate-300">${escapeHtml(r.label || '—')}${r.expires_at ? `<div class="text-[10px] font-mono text-amber-300">Hết hạn: ${escapeHtml(isoToLocalDatetimeInput(r.expires_at).replace('T', ' ') || fmtShortTime(r.expires_at))}</div>` : ''}</td>
+            <td class="py-2 px-2 font-mono text-xs text-slate-300">${Number(r.hit_count || 0)}${r.last_hit_at ? `<div class="text-[10px] text-slate-500">${escapeHtml(fmtShortTime(r.last_hit_at))}</div>` : ''}</td>
+            <td class="py-2 px-2">
+              <button type="button" onclick="toggleCrudIpRuleActive(${idx})" class="px-2.5 py-1 rounded-lg text-[11px] font-bold ${isOn ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-300'}">${isOn ? 'Đang bật' : 'Đã tắt'}</button>
+            </td>
+            <td class="py-2 px-2 text-right whitespace-nowrap">
+              <button type="button" onclick="startEditIpRule(${idx})" class="px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] mr-1"><i class="fa-solid fa-pen"></i> Sửa</button>
+              <button type="button" onclick="deleteCrudIpRule(${idx})" class="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px]"><i class="fa-solid fa-trash"></i></button>
+            </td>
+          </tr>`;
+        }).join('');
+      } catch (e) { /* handled */ }
+    }
+
+    async function loadCrudAuditLogs() {
+      const box = document.getElementById('crud-audit-logs-box');
+      const act = document.getElementById('crud-audit-action-filter')?.value || '';
+      if (!box) return;
+      try {
+        const url = `/api/v1/admin/audit-logs?limit=50${act ? '&action=' + encodeURIComponent(act) : ''}`;
+        const data = await crudApiRequest(url);
+        crudState.auditLogs = unwrapList(data, ['logs', 'audit_logs', 'items']);
+        if (!crudState.auditLogs.length) {
+          box.innerHTML = '<div class="text-center py-5 text-slate-500 text-xs">Chưa có dòng nhật ký kiểm tra truy cập nào.</div>';
+          return;
+        }
+        box.innerHTML = crudState.auditLogs.map((lg) => {
+          const isOk = lg.action === 'allowed';
+          return `<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900/70 border border-slate-700/70 text-[11px]">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="em-chip !h-5 !px-2 !text-[10px] ${isOk ? 'em-chip-green' : 'em-chip-magenta'}">${escapeHtml(lg.action || '')}</span>
+                <strong class="font-mono text-sky-300">${escapeHtml(lg.client_ip || '—')}</strong>
+                ${lg.device_id ? `<span class="font-mono text-slate-400">Dev: ${escapeHtml(lg.device_id)}</span>` : ''}
+                ${lg.access_key_code ? `<span class="font-mono text-amber-300">Key: ${escapeHtml(lg.access_key_code)}</span>` : ''}
+                <code class="text-slate-400">${escapeHtml(lg.path || '')}</code>
+              </div>
+              ${lg.reason ? `<div class="text-slate-300 mt-0.5">${escapeHtml(lg.reason)}</div>` : ''}
+            </div>
+            <span class="font-mono text-[10px] text-slate-500 shrink-0">${escapeHtml(fmtShortTime(lg.created_at))}</span>
+          </div>`;
+        }).join('');
+      } catch (e) { /* handled */ }
+    }
+
+    async function clearCrudAuditLogs() {
+      if (!confirm('Xóa toàn bộ nhật ký kiểm tra IP / Thiết bị?')) return;
+      try {
+        await crudApiRequest('/api/v1/admin/audit-logs', { method: 'DELETE' });
+        showCrudFeedback('ok', 'Đã dọn sạch nhật ký truy cập.');
+        loadCrudAuditLogs();
+      } catch (e) { /* handled */ }
+    }
+
+    // ---------------- TAB 3: THIẾT BỊ & MÃ TRUY CẬP (CRUD) ----------------
+    function resetAccessKeyForm() {
+      crudState.editingAccessKeyId = null;
+      document.getElementById('crud-ak-owner-input').value = '';
+      const codeInp = document.getElementById('crud-ak-code-input');
+      codeInp.value = '';
+      codeInp.disabled = false;
+      document.getElementById('crud-ak-max-input').value = '2';
+      document.getElementById('crud-ak-cidr-input').value = '';
+      const expInp = document.getElementById('crud-ak-expires-input');
+      if (expInp) expInp.value = '';
+      document.getElementById('crud-ak-note-input').value = '';
+      document.getElementById('crud-ak-submit-btn').innerHTML = '<i class="fa-solid fa-key"></i><span>Tạo Mã truy cập</span>';
+      document.getElementById('crud-ak-cancel-btn').classList.add('hidden');
+    }
+
+    function startEditAccessKey(idx) {
+      const k = crudState.accessKeys[idx];
+      if (!k) return;
+      crudState.editingAccessKeyId = k.key_id;
+      document.getElementById('crud-ak-owner-input').value = k.owner_name || '';
+      const codeInp = document.getElementById('crud-ak-code-input');
+      codeInp.value = k.code || '';
+      codeInp.disabled = true;
+      document.getElementById('crud-ak-max-input').value = String(k.max_devices || 2);
+      document.getElementById('crud-ak-cidr-input').value = k.allowed_cidr || '';
+      const expInp = document.getElementById('crud-ak-expires-input');
+      if (expInp) expInp.value = isoToLocalDatetimeInput(k.expires_at);
+      document.getElementById('crud-ak-note-input').value = k.note || '';
+      document.getElementById('crud-ak-submit-btn').innerHTML = '<i class="fa-solid fa-floppy-disk"></i><span>Lưu Mã truy cập</span>';
+      document.getElementById('crud-ak-cancel-btn').classList.remove('hidden');
+    }
+
+    async function submitCrudAccessKey() {
+      const ownerName = document.getElementById('crud-ak-owner-input').value.trim();
+      const code = document.getElementById('crud-ak-code-input').value.trim().toUpperCase();
+      const maxDevices = parseInt(document.getElementById('crud-ak-max-input').value || '2', 10);
+      const allowedCidr = document.getElementById('crud-ak-cidr-input').value.trim();
+      const rawExp = (document.getElementById('crud-ak-expires-input')?.value || '').trim();
+      const expiresAt = localDatetimeInputToIso(rawExp);
+      const note = document.getElementById('crud-ak-note-input').value.trim();
+
+      if (!ownerName) {
+        showCrudFeedback('error', 'Vui lòng nhập Tên giáo viên / người sử dụng Mã truy cập.');
+        return;
+      }
+      if (!Number.isFinite(maxDevices) || maxDevices < 1) {
+        showCrudFeedback('error', 'Giới hạn số máy của Mã truy cập phải từ 1 trở lên.');
+        return;
+      }
+      try {
+        if (crudState.editingAccessKeyId) {
+          await crudApiRequest(`/api/v1/admin/access-keys/${encodeURIComponent(crudState.editingAccessKeyId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ owner_name: ownerName, max_devices: maxDevices, allowed_cidr: allowedCidr, expires_at: expiresAt, note }),
+          });
+          showCrudFeedback('ok', `Đã cập nhật Mã truy cập của "${ownerName}".`);
+        } else {
+          const created = await crudApiRequest('/api/v1/admin/access-keys', {
+            method: 'POST',
+            body: JSON.stringify({ code, owner_name: ownerName, max_devices: maxDevices, allowed_cidr: allowedCidr, expires_at: expiresAt, note, is_active: true }),
+          });
+          const keyObj = created.access_key || created;
+          showCrudFeedback('ok', `Đã tạo Mã truy cập "${keyObj.code || code || 'mới'}" cho ${ownerName} (tối đa ${maxDevices} thiết bị).`);
+        }
+        resetAccessKeyForm();
+        loadCrudAccessKeys();
+      } catch (e) {
+        if (e.status === 404) { resetAccessKeyForm(); loadCrudAccessKeys(); }
+      }
+    }
+
+    function copyCrudAccessKeyCode(idx) {
+      const k = crudState.accessKeys[idx];
+      if (k && k.code && navigator.clipboard) {
+        navigator.clipboard.writeText(k.code);
+        showCrudFeedback('ok', `Đã copy Mã truy cập "${k.code}" vào bộ nhớ tạm!`);
+      }
+    }
+
+    async function toggleCrudAccessKeyActive(idx) {
+      const k = crudState.accessKeys[idx];
+      if (!k) return;
+      try {
+        await crudApiRequest(`/api/v1/admin/access-keys/${encodeURIComponent(k.key_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: !Boolean(k.is_active) }),
+        });
+        loadCrudAccessKeys();
+      } catch (e) {
+        if (e.status === 404) loadCrudAccessKeys();
+      }
+    }
+
+    async function deleteCrudAccessKey(idx) {
+      const k = crudState.accessKeys[idx];
+      if (!k) return;
+      if (!confirm(`Xóa Mã truy cập "${k.code}" (${k.owner_name}) và thu hồi các thiết bị gắn kèm?`)) return;
+      try {
+        await crudApiRequest(`/api/v1/admin/access-keys/${encodeURIComponent(k.key_id)}?revoke_devices=true`, {
+          method: 'DELETE',
+        });
+        showCrudFeedback('ok', `Đã xóa Mã truy cập ${k.code}.`);
+        if (crudState.editingAccessKeyId === k.key_id) resetAccessKeyForm();
+        loadCrudAccessKeys();
+        loadCrudDevices();
+      } catch (e) {
+        if (e.status === 404) loadCrudAccessKeys();
+      }
+    }
+
+    function populateAccessKeySelectors() {
+      const filterSel = document.getElementById('crud-dev-key-filter');
+      const formSel = document.getElementById('crud-dev-keyid-input');
+      const editSel = document.getElementById('crud-dev-edit-keyid');
+      [
+        [filterSel, 'Tất cả Mã truy cập'],
+        [formSel, '(Không gắn mã riêng — dùng hạn mức chung)'],
+        [editSel, '(Không gắn mã riêng)'],
+      ].forEach(([sel, emptyLabel]) => {
+        if (!sel) return;
+        const prev = sel.value;
+        sel.innerHTML = `<option value="">${escapeHtml(emptyLabel)}</option>`;
+        crudState.accessKeys.forEach((k) => {
+          const opt = document.createElement('option');
+          opt.value = k.key_id;
+          opt.textContent = `${k.code} — ${k.owner_name} (${k.active_device_count || 0}/${k.max_devices} máy)`;
+          sel.appendChild(opt);
+        });
+        if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+      });
+    }
+
+    async function loadCrudAccessKeys() {
+      const box = document.getElementById('crud-ak-list-box');
+      if (!box) return;
+      try {
+        const data = await crudApiRequest('/api/v1/admin/access-keys');
+        crudState.accessKeys = unwrapList(data, ['access_keys', 'keys', 'items']);
+        populateAccessKeySelectors();
+        if (!crudState.accessKeys.length) {
+          box.innerHTML = '<div class="text-center py-5 text-slate-500 text-xs">Chưa có Mã truy cập nào. Tạo mã ở trên để cấp hạn mức thiết bị riêng cho từng giáo viên.</div>';
+          return;
+        }
+        box.innerHTML = crudState.accessKeys.map((k, idx) => {
+          const isOn = Boolean(k.is_active);
+          const used = Number(k.active_device_count || 0);
+          const max = Number(k.max_devices || 1);
+          const full = used >= max;
+          let isExpired = Boolean(k.is_expired);
+          if (!isExpired && k.expires_at) {
+            try {
+              const expMs = new Date(String(k.expires_at).trim()).getTime();
+              if (!Number.isNaN(expMs) && expMs <= Date.now()) isExpired = true;
+            } catch (e) { isExpired = false; }
+          }
+          const expText = k.expires_at
+            ? (isoToLocalDatetimeInput(k.expires_at).replace('T', ' ') || fmtShortTime(k.expires_at))
+            : '';
+          const expChip = expText
+            ? (isExpired
+              ? `<span class="em-chip em-chip-magenta !h-5 !px-2 !text-[10px] font-mono" title="Mã truy cập đã quá hạn"><i class="fa-solid fa-clock"></i> HẾT HẠN (${escapeHtml(expText)})</span>`
+              : `<span class="em-chip em-chip-soft !h-5 !px-2 !text-[10px] font-mono text-amber-300" title="Thời hạn hiệu lực"><i class="fa-regular fa-clock"></i> Hạn: ${escapeHtml(expText)}</span>`)
+            : '';
+          const statusBtnCls = !isOn
+            ? 'bg-slate-700 text-slate-300'
+            : (isExpired ? 'bg-amber-600 text-white' : 'bg-emerald-600 text-white');
+          const statusBtnLabel = !isOn ? 'Đã khóa' : (isExpired ? 'HẾT HẠN' : 'Đang mở');
+          return `<div class="p-3 rounded-xl bg-slate-900/70 border ${isOn && !isExpired ? 'border-slate-700' : (isExpired ? 'border-amber-600/60 opacity-85' : 'border-slate-800 opacity-65')} flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="font-mono font-extrabold text-sm text-indigo-400">${escapeHtml(k.code)}</span>
+                <button type="button" onclick="copyCrudAccessKeyCode(${idx})" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300" title="Copy mã"><i class="fa-regular fa-copy"></i> Copy</button>
+                <strong class="text-slate-100">${escapeHtml(k.owner_name)}</strong>
+                <span class="em-chip !h-5 !px-2 !text-[10px] ${full ? 'em-chip-orange' : 'em-chip-cyan'}">${used} / ${max} máy</span>
+                ${k.allowed_cidr ? `<span class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-800 text-sky-300">IP: ${escapeHtml(k.allowed_cidr)}</span>` : ''}
+                ${expChip}
+              </div>
+              ${k.note ? `<div class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(k.note)}</div>` : ''}
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" onclick="toggleCrudAccessKeyActive(${idx})" class="px-2.5 py-1 rounded-lg text-[11px] font-bold ${statusBtnCls}">${statusBtnLabel}</button>
+              <button type="button" onclick="startEditAccessKey(${idx})" class="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px]"><i class="fa-solid fa-pen"></i> Sửa</button>
+              <button type="button" onclick="deleteCrudAccessKey(${idx})" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px]"><i class="fa-solid fa-trash"></i></button>
+            </div>
+          </div>`;
+        }).join('');
+      } catch (e) { /* handled */ }
+    }
+
+    function fillThisDeviceToPreApprove() {
+      if (!window.EduMarkAccess) return;
+      document.getElementById('crud-dev-id-input').value = window.EduMarkAccess.getDeviceId();
+      document.getElementById('crud-dev-name-input').value = window.EduMarkAccess.getDeviceName();
+      document.getElementById('crud-dev-platform-input').value = window.EduMarkAccess.getPlatform ? window.EduMarkAccess.getPlatform() : 'desktop';
+    }
+
+    async function submitPreApproveDevice() {
+      const deviceId = document.getElementById('crud-dev-id-input').value.trim();
+      const deviceName = document.getElementById('crud-dev-name-input').value.trim() || 'Thiết bị được cấp quyền';
+      const platform = document.getElementById('crud-dev-platform-input').value;
+      const accessKeyId = document.getElementById('crud-dev-keyid-input').value;
+      if (!deviceId) {
+        showCrudFeedback('error', 'Vui lòng nhập Mã thiết bị (Device ID, ví dụ dev_a1b2c3d4...).');
+        return;
+      }
+      try {
+        await crudApiRequest('/api/v1/admin/devices', {
+          method: 'POST',
+          body: JSON.stringify({
+            device_id: deviceId,
+            device_name: deviceName,
+            platform,
+            status: 'active',
+            access_key_id: accessKeyId,
+          }),
+        });
+        document.getElementById('crud-dev-id-input').value = '';
+        document.getElementById('crud-dev-name-input').value = '';
+        showCrudFeedback('ok', `Đã thêm và kích hoạt thiết bị "${deviceName}" (${deviceId}).`);
+        loadCrudDevices();
+        loadCrudAccessKeys();
+      } catch (e) { /* handled */ }
+    }
+
+    function openEditDeviceBox(idx) {
+      const d = crudState.devices[idx];
+      if (!d) return;
+      crudState.editingDeviceId = d.device_id;
+      document.getElementById('crud-dev-edit-id-label').textContent = d.device_id;
+      document.getElementById('crud-dev-edit-name').value = d.device_name || '';
+      document.getElementById('crud-dev-edit-status').value = d.status || 'active';
+      const keySel = document.getElementById('crud-dev-edit-keyid');
+      if (keySel) keySel.value = d.access_key_id || '';
+      document.getElementById('crud-dev-edit-box').classList.remove('hidden');
+    }
+
+    function closeEditDeviceBox() {
+      crudState.editingDeviceId = null;
+      const box = document.getElementById('crud-dev-edit-box');
+      if (box) box.classList.add('hidden');
+    }
+
+    async function saveEditedDevice() {
+      if (!crudState.editingDeviceId) return;
+      const deviceName = document.getElementById('crud-dev-edit-name').value.trim() || 'Thiết bị';
+      const status = document.getElementById('crud-dev-edit-status').value;
+      const accessKeyId = document.getElementById('crud-dev-edit-keyid').value;
+      try {
+        await crudApiRequest(`/api/v1/admin/devices/${encodeURIComponent(crudState.editingDeviceId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ device_name: deviceName, status, access_key_id: accessKeyId }),
+        });
+        showCrudFeedback('ok', `Đã cập nhật thiết bị ${crudState.editingDeviceId}.`);
+        closeEditDeviceBox();
+        loadCrudDevices();
+        loadCrudAccessKeys();
+      } catch (e) {
+        if (e.status === 404) { closeEditDeviceBox(); loadCrudDevices(); }
+      }
+    }
+
+    async function quickSetDeviceStatus(idx, nextStatus) {
+      const d = crudState.devices[idx];
+      if (!d) return;
+      try {
+        await crudApiRequest(`/api/v1/admin/devices/${encodeURIComponent(d.device_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: nextStatus }),
+        });
+        showCrudFeedback('ok', nextStatus === 'active' ? `Đã duyệt mở khóa thiết bị "${d.device_name}".` : `Đã khóa thiết bị "${d.device_name}".`);
+        loadCrudDevices();
+        loadCrudAccessKeys();
+      } catch (e) {
+        if (e.status === 404) loadCrudDevices();
+      }
+    }
+
+    async function deleteCrudDevice(idx) {
+      const d = crudState.devices[idx];
+      if (!d) return;
+      if (!confirm(`Thu hồi và xóa thiết bị "${d.device_name}" (${d.device_id}) để giải phóng slot?`)) return;
+      try {
+        await crudApiRequest(`/api/v1/admin/devices/${encodeURIComponent(d.device_id)}`, { method: 'DELETE' });
+        showCrudFeedback('ok', `Đã thu hồi slot của thiết bị ${d.device_id}.`);
+        loadCrudDevices();
+        loadCrudAccessKeys();
+      } catch (e) {
+        if (e.status === 404) loadCrudDevices();
+      }
+    }
+
+    async function revokeAllCrudDevices() {
+      const keyId = document.getElementById('crud-dev-key-filter')?.value || '';
+      const msg = keyId
+        ? 'Thu hồi toàn bộ thiết bị thuộc Mã truy cập đang lọc?'
+        : 'Thu hồi TOÀN BỘ thiết bị đã đăng ký trên hệ thống để giải phóng lại tất cả slot?';
+      if (!confirm(msg)) return;
+      try {
+        await crudApiRequest('/api/v1/admin/devices/revoke-all', {
+          method: 'POST',
+          body: JSON.stringify(keyId ? { access_key_id: keyId } : {}),
+        });
+        showCrudFeedback('ok', 'Đã thu hồi toàn bộ thiết bị thành công!');
+        loadCrudDevices();
+        loadCrudAccessKeys();
+      } catch (e) { /* handled */ }
+    }
+
+    async function loadCrudDevices() {
+      const box = document.getElementById('crud-dev-list-box');
+      if (!box) return;
+      const stFilter = document.getElementById('crud-dev-status-filter')?.value || '';
+      const keyFilter = document.getElementById('crud-dev-key-filter')?.value || '';
+      const qs = new URLSearchParams();
+      if (stFilter) qs.set('status', stFilter);
+      if (keyFilter) qs.set('access_key_id', keyFilter);
+
+      try {
+        const url = `/api/v1/admin/devices${qs.toString() ? '?' + qs.toString() : ''}`;
+        const data = await crudApiRequest(url);
+        crudState.devices = unwrapList(data, ['devices', 'items']);
+        if (!crudState.devices.length) {
+          box.innerHTML = '<div class="text-center py-6 text-slate-500 text-xs">Chưa có thiết bị nào trong danh sách.</div>';
+          return;
+        }
+        const myDid = window.EduMarkAccess ? window.EduMarkAccess.getDeviceId() : '';
+        const keyMap = {};
+        crudState.accessKeys.forEach((k) => { keyMap[k.key_id] = k.code; });
+
+        box.innerHTML = crudState.devices.map((d, idx) => {
+          const isMe = myDid && d.device_id === myDid;
+          const st = d.status || 'active';
+          const stChip = st === 'active'
+            ? '<span class="em-chip em-chip-green !h-5 !px-2 !text-[10px]">ACTIVE</span>'
+            : (st === 'pending'
+              ? '<span class="em-chip em-chip-orange !h-5 !px-2 !text-[10px]">CHỜ DUYỆT</span>'
+              : '<span class="em-chip em-chip-magenta !h-5 !px-2 !text-[10px]">ĐÃ KHÓA</span>');
+          const platIcon = d.platform === 'ios' ? 'fa-mobile-screen text-sky-400'
+            : (d.platform === 'android' ? 'fa-mobile-button text-emerald-400' : 'fa-laptop text-indigo-400');
+          const keyLabel = d.access_key_id ? (keyMap[d.access_key_id] || d.access_key_id) : '';
+
+          return `<div class="p-3 rounded-xl bg-slate-900/70 border ${isMe ? 'border-indigo-500/70' : 'border-slate-700'} flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <i class="fa-solid ${platIcon}"></i>
+                <strong class="text-slate-100">${escapeHtml(d.device_name || 'Thiết bị')}</strong>
+                ${isMe ? '<span class="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold">Máy này</span>' : ''}
+                ${stChip}
+                ${keyLabel ? `<span class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-800 text-amber-300">Mã: ${escapeHtml(keyLabel)}</span>` : ''}
+              </div>
+              <div class="text-[11px] text-slate-400 font-mono mt-0.5">
+                ID: ${escapeHtml(d.device_id)} · IP: ${escapeHtml(d.last_ip || d.first_ip || '—')} · ${Number(d.request_count || 0)} req · ${escapeHtml(fmtShortTime(d.last_seen_at))}
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              ${st !== 'active' ? `<button type="button" onclick="quickSetDeviceStatus(${idx}, 'active')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold">Duyệt</button>` : ''}
+              ${st !== 'blocked' ? `<button type="button" onclick="quickSetDeviceStatus(${idx}, 'blocked')" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold">Khóa</button>` : ''}
+              <button type="button" onclick="openEditDeviceBox(${idx})" class="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px]"><i class="fa-solid fa-pen"></i> Đổi tên</button>
+              <button type="button" onclick="deleteCrudDevice(${idx})" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px]" title="Thu hồi slot"><i class="fa-solid fa-trash"></i></button>
+            </div>
+          </div>`;
+        }).join('');
+      } catch (e) { /* handled */ }
+    }
+
+    // ---------------- TAB 4: QUẢN LÝ DỮ LIỆU NGHIỆP VỤ (SUBMISSIONS / EXAMS / GRADEBOOKS) ----------------
+    function switchCrudDataSubtab(subtab) {
+      crudState.activeDataSubtab = subtab;
+      ['submissions', 'exams', 'gradebooks'].forEach((s) => {
+        const panel = document.getElementById(`crud-subtab-${s}`);
+        const btn = document.getElementById(`crud-subtab-btn-${s}`);
+        if (panel) panel.classList.toggle('hidden', s !== subtab);
+        if (btn) btn.classList.toggle('is-on', s === subtab);
+      });
+      if (subtab === 'submissions') loadCrudSubmissions();
+      else if (subtab === 'exams') loadCrudExams();
+      else if (subtab === 'gradebooks') loadCrudGradebooks();
+    }
+
+    function getFilteredCrudSubmissions() {
+      const q = (document.getElementById('crud-sub-search-input')?.value || '').trim().toLowerCase();
+      const st = (document.getElementById('crud-sub-status-filter')?.value || '').toUpperCase();
+      return crudState.submissions.filter((s) => {
+        if (st && String(s.status || '').toUpperCase() !== st) return false;
+        if (!q) return true;
+        const hay = `${s.student_name || ''} ${s.submission_id || ''} ${s.exam_title || ''} ${s.exam_id || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    function updateBulkDeleteButtonLabel() {
+      const btn = document.getElementById('crud-sub-bulk-delete-btn');
+      if (!btn) return;
+      const cnt = crudState.selectedSubIds.size;
+      btn.disabled = cnt === 0;
+      btn.innerHTML = `<i class="fa-solid fa-trash-can"></i><span>Xóa đã chọn (${cnt})</span>`;
+    }
+
+    function toggleCrudSubSelection(idx, checked) {
+      const filtered = getFilteredCrudSubmissions();
+      const s = filtered[idx];
+      if (!s) return;
+      if (checked) crudState.selectedSubIds.add(s.submission_id);
+      else crudState.selectedSubIds.delete(s.submission_id);
+      updateBulkDeleteButtonLabel();
+    }
+
+    function toggleSelectAllCrudSubmissions(checked) {
+      const filtered = getFilteredCrudSubmissions();
+      filtered.forEach((s) => {
+        if (checked) crudState.selectedSubIds.add(s.submission_id);
+        else crudState.selectedSubIds.delete(s.submission_id);
+      });
+      renderCrudSubmissionsTable();
+    }
+
+    function renderCrudSubmissionsTable() {
+      const tbody = document.getElementById('crud-sub-tbody');
+      if (!tbody) return;
+      const filtered = getFilteredCrudSubmissions();
+      updateBulkDeleteButtonLabel();
+      if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center py-6 text-slate-500 text-xs">Không có bài chấm nào khớp bộ lọc.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = filtered.map((s, idx) => {
+        const checked = crudState.selectedSubIds.has(s.submission_id) ? 'checked' : '';
+        const score = s.final_score !== null && s.final_score !== undefined ? s.final_score : s.ai_total_score;
+        const max = Number(s.total_points || 10);
+        const stUp = String(s.status || '').toUpperCase();
+        const stBadge = stUp === 'APPROVED'
+          ? '<span class="em-chip em-chip-green !h-5 !px-2 !text-[10px]">ĐÃ DUYỆT</span>'
+          : (stUp === 'FLAGGED_REVIEW'
+            ? '<span class="em-chip em-chip-magenta !h-5 !px-2 !text-[10px]">CẦN XEM</span>'
+            : '<span class="em-chip em-chip-orange !h-5 !px-2 !text-[10px]">NHÁP</span>');
+        return `<tr class="border-b border-slate-700/60 hover:bg-slate-800/60 text-xs">
+          <td class="py-2 px-2.5"><input type="checkbox" ${checked} onchange="toggleCrudSubSelection(${idx}, this.checked)" class="accent-indigo-500" /></td>
+          <td class="py-2 px-2">
+            <strong class="text-slate-100">${escapeHtml(s.student_name || 'Học sinh')}</strong>
+            <div class="text-[10px] font-mono text-slate-500">${escapeHtml(s.submission_id)} · ${Number(s.page_count || 1)} trang</div>
+          </td>
+          <td class="py-2 px-2 text-slate-300 max-w-[220px] truncate">${escapeHtml(s.exam_title || s.exam_id || 'AUTO')}</td>
+          <td class="py-2 px-2 font-mono font-bold text-amber-300">${Number(score || 0).toFixed(2)} / ${max.toFixed(1)}đ</td>
+          <td class="py-2 px-2">${stBadge}</td>
+          <td class="py-2 px-2 text-right whitespace-nowrap">
+            <button type="button" onclick="openSubmissionFromCrud(${idx})" class="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] mr-1" title="Mở lên màn hình chính"><i class="fa-solid fa-arrow-up-right-from-square"></i> Mở</button>
+            <button type="button" onclick="startEditCrudSubmission(${idx})" class="px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] mr-1"><i class="fa-solid fa-pen"></i> Sửa</button>
+            <button type="button" onclick="deleteSingleCrudSubmission(${idx})" class="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px]"><i class="fa-solid fa-trash"></i></button>
+          </td>
+        </tr>`;
+      }).join('');
+    }
+
+    async function loadCrudSubmissions() {
+      try {
+        const data = await crudApiRequest('/api/v1/submissions?limit=200');
+        crudState.submissions = unwrapList(data, ['submissions', 'items']);
+        const existingIds = new Set(crudState.submissions.map((s) => s.submission_id));
+        crudState.selectedSubIds.forEach((id) => { if (!existingIds.has(id)) crudState.selectedSubIds.delete(id); });
+        renderCrudSubmissionsTable();
+      } catch (e) { /* handled */ }
+    }
+
+    function openSubmissionFromCrud(idx) {
+      const s = getFilteredCrudSubmissions()[idx];
+      if (!s) return;
+      closeCrudManageModal();
+      renderGradingRecord(s);
+      switchRightTab('verify');
+    }
+
+    function startEditCrudSubmission(idx) {
+      const s = getFilteredCrudSubmissions()[idx];
+      if (!s) return;
+      crudState.editingSubmissionId = s.submission_id;
+      document.getElementById('crud-sub-edit-id').textContent = s.submission_id;
+      document.getElementById('crud-sub-edit-name').value = s.student_name || '';
+      const score = s.final_score !== null && s.final_score !== undefined ? s.final_score : s.ai_total_score;
+      const scInp = document.getElementById('crud-sub-edit-score');
+      scInp.max = s.total_points || 10;
+      scInp.value = Number(score || 0);
+      document.getElementById('crud-sub-edit-status').value = String(s.status || 'GRADED_DRAFT').toUpperCase();
+      document.getElementById('crud-sub-edit-note').value = s.teacher_note || '';
+      document.getElementById('crud-sub-edit-box').classList.remove('hidden');
+    }
+
+    function closeEditCrudSubmission() {
+      crudState.editingSubmissionId = null;
+      const box = document.getElementById('crud-sub-edit-box');
+      if (box) box.classList.add('hidden');
+    }
+
+    async function saveEditedCrudSubmission() {
+      if (!crudState.editingSubmissionId) return;
+      const studentName = document.getElementById('crud-sub-edit-name').value.trim();
+      const finalScore = parseFloat(document.getElementById('crud-sub-edit-score').value || '0');
+      const status = document.getElementById('crud-sub-edit-status').value;
+      const teacherNote = document.getElementById('crud-sub-edit-note').value.trim();
+      try {
+        const res = await crudApiRequest(`/api/v1/submissions/${encodeURIComponent(crudState.editingSubmissionId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            student_name: studentName,
+            final_score: finalScore,
+            status,
+            teacher_note: teacherNote,
+          }),
+        });
+        const updated = res.submission || res;
+        if (currentSubmission && currentSubmission.submission_id === crudState.editingSubmissionId && updated.submission_id) {
+          renderGradingRecord(updated);
+        }
+        showCrudFeedback('ok', `Đã cập nhật bài nộp ${crudState.editingSubmissionId}.`);
+        closeEditCrudSubmission();
+        loadCrudSubmissions();
+        loadHomeRecent();
+      } catch (e) {
+        if (e.status === 404) { closeEditCrudSubmission(); loadCrudSubmissions(); }
+      }
+    }
+
+    async function deleteSingleCrudSubmission(idx) {
+      const s = getFilteredCrudSubmissions()[idx];
+      if (!s) return;
+      const delFiles = Boolean(document.getElementById('crud-sub-delete-files-chk')?.checked);
+      if (!confirm(`Xóa bài chấm của "${s.student_name}" (${s.submission_id})?`)) return;
+      try {
+        await crudApiRequest(`/api/v1/submissions/${encodeURIComponent(s.submission_id)}?delete_files=${delFiles ? 'true' : 'false'}`, {
+          method: 'DELETE',
+        });
+        crudState.selectedSubIds.delete(s.submission_id);
+        showCrudFeedback('ok', `Đã xóa bài nộp ${s.submission_id}.`);
+        loadCrudSubmissions();
+        loadHomeRecent();
+      } catch (e) {
+        if (e.status === 404) loadCrudSubmissions();
+      }
+    }
+
+    async function bulkDeleteCrudSubmissions() {
+      const ids = Array.from(crudState.selectedSubIds);
+      if (!ids.length) return;
+      const delFiles = Boolean(document.getElementById('crud-sub-delete-files-chk')?.checked);
+      if (!confirm(`Xóa vĩnh viễn ${ids.length} bài nộp đã chọn?`)) return;
+      try {
+        const res = await crudApiRequest('/api/v1/submissions/bulk-delete', {
+          method: 'POST',
+          body: JSON.stringify({ submission_ids: ids, delete_files: delFiles }),
+        });
+        crudState.selectedSubIds.clear();
+        const chkAll = document.getElementById('crud-sub-select-all');
+        if (chkAll) chkAll.checked = false;
+        showCrudFeedback('ok', `Đã xóa hàng loạt ${res.deleted_count ?? ids.length} bài nộp!`);
+        loadCrudSubmissions();
+        loadHomeRecent();
+      } catch (e) { /* handled */ }
+    }
+
+    // Sub-tab 4.2: EXAMS
+    async function loadCrudExams() {
+      const box = document.getElementById('crud-exams-list-box');
+      if (!box) return;
+      try {
+        const data = await crudApiRequest('/api/v1/exams');
+        crudState.exams = unwrapList(data, ['exams', 'items']);
+        if (!crudState.exams.length) {
+          box.innerHTML = '<div class="text-center py-6 text-slate-500 text-xs">Chưa có đề thi nào.</div>';
+          return;
+        }
+        box.innerHTML = crudState.exams.map((ex, idx) => {
+          const isAuto = ex.exam_id === 'AUTO';
+          const qCount = (ex.questions || []).length;
+          return `<div class="p-3 rounded-xl bg-slate-900/70 border border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="font-mono font-bold text-indigo-400">${escapeHtml(ex.exam_id)}</span>
+                <strong class="text-slate-100">${escapeHtml(ex.title || ex.exam_title || ex.exam_id)}</strong>
+                ${isAuto ? '<span class="em-chip em-chip-cyan !h-5 !px-2 !text-[10px]">Mặc định hệ thống</span>' : `<span class="em-chip em-chip-soft !h-5 !px-2 !text-[10px]">Khối ${Number(ex.grade || 9)} · ${qCount} câu · ${Number(ex.total_points || 10)}đ</span>`}
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              ${isAuto ? '<span class="text-[11px] text-slate-500 italic">Bảo vệ cố định</span>' : `
+                <button type="button" onclick="startEditCrudExam(${idx})" class="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px]"><i class="fa-solid fa-pen"></i> Sửa tiêu đề</button>
+                <button type="button" onclick="deleteCrudExam(${idx})" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px]"><i class="fa-solid fa-trash"></i> Xóa</button>
+              `}
+            </div>
+          </div>`;
+        }).join('');
+      } catch (e) { /* handled */ }
+    }
+
+    function startEditCrudExam(idx) {
+      const ex = crudState.exams[idx];
+      if (!ex || ex.exam_id === 'AUTO') return;
+      crudState.editingExamId = ex.exam_id;
+      document.getElementById('crud-exam-edit-id').textContent = ex.exam_id;
+      document.getElementById('crud-exam-edit-title').value = ex.title || ex.exam_title || '';
+      document.getElementById('crud-exam-edit-grade').value = Number(ex.grade || 9);
+      document.getElementById('crud-exam-edit-box').classList.remove('hidden');
+    }
+
+    function closeEditCrudExam() {
+      crudState.editingExamId = null;
+      const box = document.getElementById('crud-exam-edit-box');
+      if (box) box.classList.add('hidden');
+    }
+
+    async function saveEditedCrudExam() {
+      if (!crudState.editingExamId) return;
+      const ex = crudState.exams.find((item) => item.exam_id === crudState.editingExamId);
+      if (!ex) return;
+      const nextTitle = document.getElementById('crud-exam-edit-title').value.trim();
+      const nextGrade = parseInt(document.getElementById('crud-exam-edit-grade').value || '9', 10);
+      if (!nextTitle) {
+        showCrudFeedback('error', 'Tiêu đề đề thi không được để trống.');
+        return;
+      }
+      const updatedRubric = { ...ex, title: nextTitle, exam_title: nextTitle, grade: nextGrade || 9 };
+      try {
+        await crudApiRequest(`/api/v1/exams/${encodeURIComponent(ex.exam_id)}`, {
+          method: 'PUT',
+          body: JSON.stringify(updatedRubric),
+        });
+        showCrudFeedback('ok', `Đã cập nhật đề thi "${nextTitle}".`);
+        closeEditCrudExam();
+        loadCrudExams();
+        loadExamsDropdown();
+      } catch (e) {
+        if (e.status === 404) { closeEditCrudExam(); loadCrudExams(); }
+      }
+    }
+
+    async function deleteCrudExam(idx) {
+      const ex = crudState.exams[idx];
+      if (!ex || ex.exam_id === 'AUTO') return;
+      if (!confirm(`Xóa đề thi & barem "${ex.title || ex.exam_id}"?`)) return;
+      try {
+        await crudApiRequest(`/api/v1/exams/${encodeURIComponent(ex.exam_id)}`, { method: 'DELETE' });
+        showCrudFeedback('ok', `Đã xóa đề thi ${ex.exam_id}.`);
+        loadCrudExams();
+        loadExamsDropdown();
+      } catch (e) {
+        if (e.status === 404) loadCrudExams();
+      }
+    }
+
+    // Sub-tab 4.3: GRADEBOOKS
+    async function loadCrudGradebooks() {
+      const box = document.getElementById('crud-gb-list-box');
+      if (!box) return;
+      try {
+        const data = await crudApiRequest('/api/v1/gradebooks');
+        crudState.gradebooks = unwrapList(data, ['gradebooks', 'items']);
+        if (!crudState.gradebooks.length) {
+          box.innerHTML = '<div class="text-center py-6 text-slate-500 text-xs">Chưa có sổ điểm Excel nào.</div>';
+          return;
+        }
+        box.innerHTML = crudState.gradebooks.map((gb, idx) => {
+          const dlUrl = gb.download_url || `/api/v1/gradebooks/${encodeURIComponent(gb.gradebook_id)}/download`;
+          return `<div class="p-3 rounded-xl bg-slate-900/70 border border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <i class="fa-solid fa-file-excel text-emerald-400"></i>
+                <strong class="text-slate-100">${escapeHtml(gb.name || gb.gradebook_id)}</strong>
+                <span class="em-chip em-chip-soft !h-5 !px-2 !text-[10px]">${Number(gb.filled_count || 0)}/${Number(gb.total_rows || 0)} dòng</span>
+                ${gb.exam_id ? `<span class="font-mono text-[10px] text-sky-300">Đề: ${escapeHtml(gb.exam_id)}</span>` : ''}
+              </div>
+              <div class="text-[10px] font-mono text-slate-500 mt-0.5">ID: ${escapeHtml(gb.gradebook_id)}</div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <a href="${escapeHtml(dlUrl)}" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"><i class="fa-solid fa-download"></i> Tải .xlsx</a>
+              <button type="button" onclick="openGradebookFromCrud(${idx})" class="px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-bold">Mở bảng</button>
+              <button type="button" onclick="startEditCrudGradebook(${idx})" class="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px]"><i class="fa-solid fa-pen"></i> Đổi tên</button>
+              <button type="button" onclick="deleteCrudGradebook(${idx})" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px]"><i class="fa-solid fa-trash"></i></button>
+            </div>
+          </div>`;
+        }).join('');
+      } catch (e) { /* handled */ }
+    }
+
+    async function openGradebookFromCrud(idx) {
+      const gb = crudState.gradebooks[idx];
+      if (!gb) return;
+      closeCrudManageModal();
+      document.getElementById('gradebook-modal').classList.remove('hidden');
+      await refreshGradebooksDropdown(gb.gradebook_id);
+    }
+
+    function startEditCrudGradebook(idx) {
+      const gb = crudState.gradebooks[idx];
+      if (!gb) return;
+      crudState.editingGradebookId = gb.gradebook_id;
+      document.getElementById('crud-gb-edit-id').textContent = gb.gradebook_id;
+      document.getElementById('crud-gb-edit-name').value = gb.name || '';
+      document.getElementById('crud-gb-edit-exam').value = gb.exam_id || 'AUTO';
+      document.getElementById('crud-gb-edit-box').classList.remove('hidden');
+    }
+
+    function closeEditCrudGradebook() {
+      crudState.editingGradebookId = null;
+      const box = document.getElementById('crud-gb-edit-box');
+      if (box) box.classList.add('hidden');
+    }
+
+    async function saveEditedCrudGradebook() {
+      if (!crudState.editingGradebookId) return;
+      const name = document.getElementById('crud-gb-edit-name').value.trim();
+      const examId = document.getElementById('crud-gb-edit-exam').value.trim() || 'AUTO';
+      if (!name) {
+        showCrudFeedback('error', 'Tên sổ điểm không được để trống.');
+        return;
+      }
+      try {
+        await crudApiRequest(`/api/v1/gradebooks/${encodeURIComponent(crudState.editingGradebookId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name, exam_id: examId }),
+        });
+        showCrudFeedback('ok', `Đã đổi tên sổ điểm thành "${name}".`);
+        closeEditCrudGradebook();
+        loadCrudGradebooks();
+      } catch (e) {
+        if (e.status === 404) { closeEditCrudGradebook(); loadCrudGradebooks(); }
+      }
+    }
+
+    async function deleteCrudGradebook(idx) {
+      const gb = crudState.gradebooks[idx];
+      if (!gb) return;
+      if (!confirm(`Xóa sổ điểm "${gb.name}" và file .xlsx tương ứng?`)) return;
+      try {
+        await crudApiRequest(`/api/v1/gradebooks/${encodeURIComponent(gb.gradebook_id)}`, { method: 'DELETE' });
+        showCrudFeedback('ok', `Đã xóa sổ điểm "${gb.name}".`);
+        loadCrudGradebooks();
+      } catch (e) {
+        if (e.status === 404) loadCrudGradebooks();
+      }
+    }
+
+    // ---------------- TAB 5: CÀI APP $0 (QR /install, .mobileconfig, Upload APK) ----------------
+    async function loadCrudInstallTab() {
+      const installUrl = window.location.origin + '/install';
+      const urlInp = document.getElementById('crud-install-url-input');
+      if (urlInp) urlInp.value = installUrl;
+      const qrImg = document.getElementById('crud-install-qr-img');
+      if (qrImg) {
+        qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(installUrl)}`;
+      }
+
+      const statusBox = document.getElementById('crud-apk-status-box');
+      try {
+        const res = await fetch('/api/v1/app/install-info');
+        if (res.ok) {
+          const info = await res.json();
+          crudState.installInfo = info;
+          const mb = info.local_apk_size_bytes ? (Number(info.local_apk_size_bytes) / (1024 * 1024)).toFixed(2) : '0.00';
+          if (statusBox) {
+            statusBox.innerHTML = info.local_apk_ready
+              ? `<div class="text-emerald-300 font-semibold"><i class="fa-solid fa-circle-check mr-1"></i>Đã có sẵn file <code>EduMarkAI.apk</code> trên đĩa Server (${escapeHtml(mb)} MB) — tải tốc độ nội bộ tức thì!</div>`
+              : `<div class="text-amber-300 font-semibold"><i class="fa-solid fa-cloud-arrow-down mr-1"></i>Chưa có file APK local — nút tải APK sẽ chuyển hướng (302) sang link dự phòng: <span class="font-mono break-all">${escapeHtml(info.external_apk_url || '(chưa đặt)')}</span></div>`;
+          }
+        }
+      } catch (e) { /* ignore */ }
+
+      try {
+        const st = await crudApiRequest('/api/v1/admin/security/settings');
+        applySecuritySettingsToForm(st.security_settings || st.settings || st);
+      } catch (e) { /* ignore if admin token locked */ }
+    }
+
+    function copyCrudInstallUrl() {
+      const val = document.getElementById('crud-install-url-input')?.value || (window.location.origin + '/install');
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(val);
+        showCrudFeedback('ok', 'Đã copy link cổng cài đặt /install — sẵn sàng dán gửi qua Zalo!');
+      }
+    }
+
+    async function uploadCrudApkFile() {
+      const fInp = document.getElementById('crud-apk-file-input');
+      const btn = document.getElementById('crud-apk-upload-btn');
+      if (!fInp || !fInp.files || !fInp.files.length) {
+        showCrudFeedback('error', 'Vui lòng chọn file .apk từ máy tính trước khi tải lên.');
+        return;
+      }
+      const file = fInp.files[0];
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      btn.disabled = true;
+      const oldHtml = btn.innerHTML;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Đang tải APK...</span>';
+      try {
+        const res = await crudApiRequest('/api/v1/admin/app/upload-apk', {
+          method: 'POST',
+          body: fd,
+        });
+        fInp.value = '';
+        showCrudFeedback('ok', res.message || 'Đã upload file EduMarkAI.apk lên Server thành công!');
+        loadCrudInstallTab();
+      } catch (e) { /* handled */ }
+      finally {
+        btn.disabled = false;
+        btn.innerHTML = oldHtml;
+      }
+    }
+
+    async function saveCrudPublicApkUrl() {
+      const publicApkUrl = (document.getElementById('crud-public-apk-url-input')?.value || '').trim();
+      try {
+        const payload = {
+          ...crudState.securitySettings,
+          public_apk_url: publicApkUrl,
+        };
+        const res = await crudApiRequest('/api/v1/admin/security/settings', {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        applySecuritySettingsToForm(res.security_settings || res.settings || res);
+        showCrudFeedback('ok', 'Đã lưu địa chỉ tải APK dự phòng (public_apk_url)!');
+        loadCrudInstallTab();
+      } catch (e) { /* handled */ }
+    }
+
+    // ---------------- ACCESS GATE MODAL (E009 / E010 RESCUE) ----------------
+    function showGateFeedback(ok, text) {
+      const box = document.getElementById('gate-feedback-msg');
+      if (!box) return;
+      box.className = ok
+        ? 'p-2.5 rounded-xl text-xs bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
+        : 'p-2.5 rounded-xl text-xs bg-rose-500/15 border border-rose-500/40 text-rose-300';
+      box.textContent = text;
+      box.classList.remove('hidden');
+    }
+
+    function copyGateDeviceId() {
+      const did = window.EduMarkAccess ? window.EduMarkAccess.getDeviceId() : '';
+      if (did && navigator.clipboard) {
+        navigator.clipboard.writeText(did);
+        showGateFeedback(true, `Đã copy Mã thiết bị (${did}) — gửi cho Quản trị viên để cấp quyền!`);
+      }
+    }
+
+    async function activateGateAccessKey() {
+      const code = (document.getElementById('gate-access-key-input')?.value || '').trim();
+      if (!code) {
+        showGateFeedback(false, 'Vui lòng nhập Mã truy cập (Access Key) do Quản trị viên cấp.');
+        return;
+      }
+      if (!window.EduMarkAccess) return;
+      const btn = document.getElementById('gate-btn-activate-key');
+      if (btn) btn.disabled = true;
+      try {
+        const result = await window.EduMarkAccess.registerCurrentDevice(code);
+        if (result.ok && (!result.data || result.data.allowed !== false)) {
+          showGateFeedback(true, 'Kích hoạt thiết bị thành công! Đang tải lại không gian làm việc...');
+          setTimeout(() => {
+            window.EduMarkAccess.closeAccessGateModal();
+            checkApiKeyStatus();
+            loadExamsDropdown();
+            loadHomeRecent();
+          }, 450);
+        } else {
+          const detail = (result.data && result.data.detail) || result.data || {};
+          showGateFeedback(false, detail.message || 'Mã truy cập không hợp lệ hoặc đã hết slot thiết bị.');
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function rescueWithAdminTokenFromGate() {
+      const tok = (document.getElementById('gate-admin-token-input')?.value || '').trim();
+      saveAdminToken(tok);
+      if (window.EduMarkAccess) window.EduMarkAccess.closeAccessGateModal();
+      openCrudManageModal('policy');
+      checkApiKeyStatus();
+      loadExamsDropdown();
+      loadHomeRecent();
+    }
+
     // Init
     checkApiKeyStatus();
     loadExamsDropdown();
@@ -3077,6 +4476,14 @@
         <p class="text-[10px] text-amber-300/90 bg-amber-950/40 border border-amber-800/50 rounded-lg p-2">
           Lưu ý lần đầu mở link HTTPS nội bộ trên iPhone/Android: bấm <strong>Chi tiết / Nâng cao → Tiếp tục truy cập</strong> để cấp quyền Camera sau.
         </p>
+        <div class="pt-2 border-t border-slate-700 flex flex-wrap items-center gap-2">
+          <a href="/install" target="_blank" rel="noopener" class="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow">
+            <i class="fa-solid fa-download"></i> Cổng Cài App iPhone &amp; Samsung ($0)
+          </a>
+          <button type="button" onclick="closeMobileQrModal(); openCrudManageModal('install');" class="py-2 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-semibold flex items-center gap-1.5">
+            <i class="fa-solid fa-sliders"></i> Quản lý APK
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -3145,6 +4552,633 @@
       <div id="gb-table-container" class="flex-1 overflow-auto custom-scrollbar border border-slate-700 rounded-xl bg-slate-950/60 p-2 text-xs">
         <div class="text-center text-slate-400 py-8">Hãy tạo bảng điểm mới hoặc upload file Excel (.xlsx) có sẵn của bạn ở trên!</div>
       </div>
+    </div>
+  </div>
+
+  <!-- CRUD Management Hub Modal (v0.9: 5 Tabs — Policy, Check IP, Devices & Keys, Data CRUD, $0 App Install) -->
+  <div id="crud-manage-modal" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-5">
+    <div class="em-card border border-slate-700 max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+      <!-- Top Header -->
+      <div class="px-5 py-3.5 border-b border-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div>
+          <h3 class="text-base font-bold text-slate-100 flex items-center gap-2">
+            <span class="em-ico sm em-i-blue"><i class="fa-solid fa-shield-halved"></i></span>
+            <span>Trung tâm Quản trị Hệ thống &amp; CRUD</span>
+          </h3>
+          <p class="text-[11px] text-slate-400 mt-0.5">
+            Check IP · Giới hạn Thiết bị · Mã truy cập · Quản lý Bài chấm / Đề / Sổ điểm · Cài App $0
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <span id="crud-this-caller-ip" class="hidden sm:inline-flex em-chip em-chip-soft !h-7 font-mono !text-[11px]">IP: —</span>
+          <span id="crud-this-device-id" class="hidden md:inline-flex em-chip em-chip-cyan !h-7 font-mono !text-[11px]">dev_...</span>
+          <button type="button" onclick="closeCrudManageModal()" class="em-iconbtn !w-9 !h-9" title="Đóng (Esc)"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+      </div>
+
+      <!-- Shared Admin Token Bar & Feedback -->
+      <div class="px-5 py-2.5 bg-slate-800/80 border-b border-slate-700 flex flex-col gap-2 shrink-0">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <span class="font-bold text-slate-200 flex items-center gap-1.5 shrink-0">
+            <i class="fa-solid fa-user-shield text-amber-400"></i> Admin Token:
+          </span>
+          <input id="crud-admin-token-input" type="password" placeholder="Nhập X-Admin-Token (nếu server đặt ADMIN_API_TOKEN) · Miễn trừ chặn IP &amp; Thiết bị" class="flex-1 min-w-[210px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-indigo-500" />
+          <button type="button" onclick="applyCrudAdminToken()" class="em-btn em-btn-primary em-btn-sm">
+            <i class="fa-solid fa-unlock-keyhole"></i><span>Lưu &amp; Tải lại</span>
+          </button>
+          <button type="button" onclick="clearCrudAdminToken()" class="em-btn em-btn-ghost em-btn-sm">Xóa</button>
+          <span id="crud-admin-guard-pill" class="em-chip em-chip-soft !h-6 !text-[11px]">Sẵn sàng</span>
+        </div>
+        <div id="crud-feedback-banner" class="hidden"></div>
+      </div>
+
+      <!-- 5-Tab Segmented Switcher -->
+      <div class="px-5 pt-3 pb-2 shrink-0 overflow-x-auto">
+        <div class="em-seg min-w-[640px]">
+          <button type="button" id="crud-tab-btn-policy" onclick="switchCrudTab('policy')" class="is-on">
+            <i class="fa-solid fa-sliders"></i><span>1. Chính sách</span>
+          </button>
+          <button type="button" id="crud-tab-btn-ip" onclick="switchCrudTab('ip')">
+            <i class="fa-solid fa-network-wired"></i><span>2. Check IP</span>
+          </button>
+          <button type="button" id="crud-tab-btn-devices" onclick="switchCrudTab('devices')">
+            <i class="fa-solid fa-mobile-screen-button"></i><span>3. Thiết bị &amp; Mã</span>
+          </button>
+          <button type="button" id="crud-tab-btn-data" onclick="switchCrudTab('data')">
+            <i class="fa-solid fa-database"></i><span>4. Dữ liệu CRUD</span>
+          </button>
+          <button type="button" id="crud-tab-btn-install" onclick="switchCrudTab('install')">
+            <i class="fa-solid fa-download"></i><span>5. Cài App $0</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Scrollable Tab Body -->
+      <div class="flex-1 overflow-y-auto custom-scrollbar px-5 pb-5 pt-2">
+
+        <!-- ================= TAB 1: CHÍNH SÁCH ================= -->
+        <div id="crud-tab-policy" class="flex flex-col gap-4">
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div class="em-card-soft p-3 border border-slate-700">
+              <div class="text-[10px] uppercase font-bold text-slate-400">Đề &amp; Barem</div>
+              <div id="crud-stat-exams" class="text-xl font-extrabold em-num text-indigo-400 mt-0.5">0</div>
+            </div>
+            <div class="em-card-soft p-3 border border-slate-700">
+              <div class="text-[10px] uppercase font-bold text-slate-400">Bài đã chấm</div>
+              <div id="crud-stat-submissions" class="text-xl font-extrabold em-num text-emerald-400 mt-0.5">0</div>
+            </div>
+            <div class="em-card-soft p-3 border border-slate-700">
+              <div class="text-[10px] uppercase font-bold text-slate-400">Sổ điểm .xlsx</div>
+              <div id="crud-stat-gradebooks" class="text-xl font-extrabold em-num text-cyan-400 mt-0.5">0</div>
+            </div>
+            <div class="em-card-soft p-3 border border-slate-700">
+              <div class="text-[10px] uppercase font-bold text-slate-400">Quy tắc IP</div>
+              <div id="crud-stat-ip-rules" class="text-xl font-extrabold em-num text-sky-400 mt-0.5">0</div>
+            </div>
+            <div class="em-card-soft p-3 border border-slate-700">
+              <div class="text-[10px] uppercase font-bold text-slate-400">Mã truy cập</div>
+              <div id="crud-stat-keys" class="text-xl font-extrabold em-num text-amber-400 mt-0.5">0</div>
+            </div>
+            <div class="em-card-soft p-3 border border-slate-700">
+              <div class="text-[10px] uppercase font-bold text-slate-400">Thiết bị Active</div>
+              <div id="crud-stat-devices" class="text-xl font-extrabold em-num text-violet-400 mt-0.5">0 / 0</div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <!-- IP Guard Config -->
+            <div class="em-card-soft p-4 border border-slate-700 flex flex-col gap-3">
+              <div class="flex items-center justify-between gap-2">
+                <h4 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+                  <i class="fa-solid fa-globe text-sky-400"></i> Kiểm soát Địa chỉ IP (IP Guard)
+                </h4>
+                <span class="em-chip em-chip-cyan !h-6 !text-[10px]">Mã chặn: E009</span>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-300 mb-1">Chế độ kiểm tra IP (`ip_check_mode`):</label>
+                <select id="crud-policy-ip-mode" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-100 focus:outline-none focus:border-indigo-500">
+                  <option value="off">🟢 Tắt kiểm tra IP (Off — Cho phép mọi IP)</option>
+                  <option value="blacklist" selected>🛡️ Chặn theo Danh sách đen (Blacklist — Mặc định)</option>
+                  <option value="whitelist">🔒 Chỉ cho phép Danh sách trắng (Whitelist — Nghiêm ngặt)</option>
+                </select>
+              </div>
+
+              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <span class="text-slate-400">IP hiện tại của bạn:</span>
+                  <strong id="crud-caller-ip-text" class="font-mono text-sky-300 ml-1">Đang đọc...</strong>
+                </div>
+                <button type="button" onclick="whitelistCallerIpNow()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5">
+                  <i class="fa-solid fa-plus"></i> Whitelist IP của tôi
+                </button>
+              </div>
+
+              <label class="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer pt-1">
+                <input id="crud-policy-loopback" type="checkbox" checked class="accent-indigo-500 w-4 h-4" />
+                <span>Miễn trừ Loopback nội bộ (<code>127.0.0.1</code>, <code>::1</code>, máy chủ tự gọi)</span>
+              </label>
+            </div>
+
+            <!-- Device Limit & Access Key Config -->
+            <div class="em-card-soft p-4 border border-slate-700 flex flex-col gap-3">
+              <div class="flex items-center justify-between gap-2">
+                <h4 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+                  <i class="fa-solid fa-laptop-medical text-emerald-400"></i> Giới hạn Thiết bị &amp; Mã truy cập
+                </h4>
+                <span class="em-chip em-chip-orange !h-6 !text-[10px]">Mã chặn: E010</span>
+              </div>
+
+              <div class="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/80 border border-slate-700">
+                <label class="flex items-center gap-2.5 text-xs font-semibold text-slate-100 cursor-pointer">
+                  <input id="crud-policy-device-limit" type="checkbox" class="accent-indigo-500 w-4 h-4" />
+                  <span>Bật Giới hạn số lượng thiết bị hoạt động</span>
+                </label>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <span class="text-[11px] text-slate-400">Tối đa:</span>
+                  <input id="crud-policy-global-max" type="number" min="1" max="500" value="5" class="w-20 bg-slate-800 border border-slate-600 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-amber-300 text-center" />
+                  <span class="text-[11px] text-slate-400">máy</span>
+                </div>
+              </div>
+
+              <label class="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                <input id="crud-policy-require-key" type="checkbox" class="accent-indigo-500 w-4 h-4" />
+                <span>Bắt buộc nhập <strong>Mã truy cập (Access Key)</strong> mới được chấm bài</span>
+              </label>
+
+              <label class="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                <input id="crud-policy-require-approval" type="checkbox" class="accent-indigo-500 w-4 h-4" />
+                <span>Thiết bị mới đăng ký phải chờ Quản trị viên bấm <strong>Duyệt</strong> thủ công (<code>Pending</code>)</span>
+              </label>
+
+              <p class="text-[11px] text-slate-400 leading-relaxed">
+                Lưu ý Anti-Lockout: Quản trị viên có <code>X-Admin-Token</code> hợp lệ luôn được miễn trừ chặn IP và chặn giới hạn thiết bị.
+              </p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-3 em-card-soft p-3.5 border border-slate-700">
+            <span class="text-xs text-slate-300">Khi bật <strong>Whitelist</strong> mà chưa có quy tắc Allow nào, hệ thống tự động thêm IP hiện tại của bạn để chống tự khóa.</span>
+            <button type="button" onclick="saveCrudSecurityPolicy()" class="em-btn em-btn-success">
+              <i class="fa-solid fa-floppy-disk"></i><span>Lưu Chính Sách Bảo Mật</span>
+            </button>
+          </div>
+
+          <div class="em-card-soft p-4 border border-slate-700">
+            <div class="flex items-center justify-between mb-2">
+              <span class="em-eyebrow">Sự kiện kiểm tra truy cập gần nhất</span>
+              <button type="button" onclick="switchCrudTab('ip')" class="text-xs text-indigo-400 hover:underline font-semibold">Xem toàn bộ Nhật ký →</button>
+            </div>
+            <div id="crud-policy-recent-logs"></div>
+          </div>
+        </div>
+
+        <!-- ================= TAB 2: CHECK IP (CRUD & LOGS) ================= -->
+        <div id="crud-tab-ip" class="hidden flex flex-col gap-4">
+          <div class="em-card-soft p-4 border border-slate-700 flex flex-col gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 class="text-sm font-bold text-slate-100"><i class="fa-solid fa-shield-virus text-sky-400 mr-1.5"></i>Thêm / Sửa Quy tắc IP hoặc Dải CIDR</h4>
+              <button type="button" onclick="fillMyIpToRuleForm()" class="text-xs text-sky-400 hover:underline font-semibold">+ Điền nhanh IP hiện tại của tôi</button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs">
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] text-slate-400 mb-1">IPv4 / IPv6 hoặc CIDR:</label>
+                <input id="crud-ip-cidr-input" type="text" placeholder="VD: 203.113.10.5 hoặc 10.20.0.0/16" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 font-mono text-slate-100" />
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-[11px] text-slate-400 mb-1">Loại quy tắc:</label>
+                <select id="crud-ip-type-input" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 font-semibold text-slate-100">
+                  <option value="block">🚫 Block (Chặn)</option>
+                  <option value="allow">✅ Allow (Cho phép)</option>
+                </select>
+              </div>
+              <div class="sm:col-span-3">
+                <label class="block text-[11px] text-slate-400 mb-1">Nhãn ghi chú:</label>
+                <input id="crud-ip-label-input" type="text" placeholder="VD: Mạng phòng Giáo vụ" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100" />
+              </div>
+              <div class="sm:col-span-3">
+                <label class="block text-[11px] text-slate-400 mb-1">Hết hạn (để trống = vĩnh viễn):</label>
+                <input id="crud-ip-expires-input" type="datetime-local" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-slate-100" />
+              </div>
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" id="crud-ip-cancel-btn" onclick="resetIpRuleForm()" class="hidden em-btn em-btn-ghost em-btn-sm">Hủy sửa</button>
+              <button type="button" id="crud-ip-submit-btn" onclick="submitCrudIpRule()" class="em-btn em-btn-primary em-btn-sm">
+                <i class="fa-solid fa-plus"></i><span>Thêm quy tắc IP</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="em-card-soft p-4 border border-slate-700 flex flex-col gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-bold text-slate-200">Danh sách Quy tắc IP / CIDR hiện hành</span>
+              <div class="flex items-center gap-2">
+                <select id="crud-ip-filter-select" onchange="loadCrudIpRules()" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100">
+                  <option value="">Tất cả loại</option>
+                  <option value="allow">Chỉ Allow (Whitelist)</option>
+                  <option value="block">Chỉ Block (Blacklist)</option>
+                </select>
+                <button type="button" onclick="loadCrudIpRules()" class="em-btn em-btn-ghost em-btn-sm"><i class="fa-solid fa-rotate"></i></button>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-700 text-[11px] uppercase text-slate-400">
+                    <th class="py-2 px-2.5">IP / CIDR</th>
+                    <th class="py-2 px-2">Loại</th>
+                    <th class="py-2 px-2">Nhãn / Hạn dùng</th>
+                    <th class="py-2 px-2">Lượt khớp</th>
+                    <th class="py-2 px-2">Trạng thái</th>
+                    <th class="py-2 px-2 text-right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="crud-ip-rules-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="em-card-soft p-4 border border-slate-700 flex flex-col gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-bold text-slate-200"><i class="fa-solid fa-clipboard-list text-amber-400 mr-1.5"></i>Nhật ký Kiểm tra IP &amp; Thiết bị (Audit Logs)</span>
+              <div class="flex items-center gap-2">
+                <select id="crud-audit-action-filter" onchange="loadCrudAuditLogs()" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100">
+                  <option value="">Tất cả sự kiện</option>
+                  <option value="ip_blocked">Chặn IP (ip_blocked)</option>
+                  <option value="device_limit">Quá số máy (device_limit)</option>
+                  <option value="device_blocked">Máy bị khóa (device_blocked)</option>
+                  <option value="key_invalid">Sai mã (key_invalid)</option>
+                  <option value="allowed">Cho phép (allowed)</option>
+                </select>
+                <button type="button" onclick="loadCrudAuditLogs()" class="em-btn em-btn-ghost em-btn-sm"><i class="fa-solid fa-rotate"></i></button>
+                <button type="button" onclick="clearCrudAuditLogs()" class="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"><i class="fa-solid fa-broom mr-1"></i>Xóa log</button>
+              </div>
+            </div>
+            <div id="crud-audit-logs-box" class="flex flex-col gap-1.5 max-h-[240px] overflow-y-auto custom-scrollbar pr-1"></div>
+          </div>
+        </div>
+
+        <!-- ================= TAB 3: THIẾT BỊ & MÃ TRUY CẬP ================= -->
+        <div id="crud-tab-devices" class="hidden flex flex-col gap-4">
+          <!-- Access Keys CRUD -->
+          <div class="em-card-soft p-4 border border-slate-700 flex flex-col gap-3">
+            <h4 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <i class="fa-solid fa-ticket text-amber-400"></i> Mã Truy Cập &amp; Quota Thiết Bị Từng Giáo Viên (`access-keys`)
+            </h4>
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs">
+              <div class="sm:col-span-5">
+                <label class="block text-[11px] text-slate-400 mb-1">Tên giáo viên / chủ mã:</label>
+                <input id="crud-ak-owner-input" type="text" placeholder="VD: Cô Nguyễn Thị Lan" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100" />
+              </div>
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] text-slate-400 mb-1">Mã Code (trống = tự sinh):</label>
+                <input id="crud-ak-code-input" type="text" placeholder="VD: GV-TOAN-01" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 font-mono uppercase text-slate-100" />
+              </div>
+              <div class="sm:col-span-3">
+                <label class="block text-[11px] text-slate-400 mb-1">Số máy tối đa:</label>
+                <input id="crud-ak-max-input" type="number" min="1" max="100" value="2" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 font-mono font-bold text-amber-300" />
+              </div>
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] text-slate-400 mb-1">Khóa IP/CIDR (tùy chọn):</label>
+                <input id="crud-ak-cidr-input" type="text" placeholder="192.168.1.0/24" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 font-mono text-slate-100" />
+              </div>
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] text-slate-400 mb-1">Hết hạn (để trống = vĩnh viễn):</label>
+                <input id="crud-ak-expires-input" type="datetime-local" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-slate-100" />
+              </div>
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] text-slate-400 mb-1">Ghi chú:</label>
+                <input id="crud-ak-note-input" type="text" placeholder="Tổ Toán 7" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-slate-100" />
+              </div>
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" id="crud-ak-cancel-btn" onclick="resetAccessKeyForm()" class="hidden em-btn em-btn-ghost em-btn-sm">Hủy sửa</button>
+              <button type="button" id="crud-ak-submit-btn" onclick="submitCrudAccessKey()" class="em-btn em-btn-primary em-btn-sm">
+                <i class="fa-solid fa-key"></i><span>Tạo Mã truy cập</span>
+              </button>
+            </div>
+            <div id="crud-ak-list-box" class="flex flex-col gap-2 max-h-[220px] overflow-y-auto custom-scrollbar pr-1"></div>
+          </div>
+
+          <!-- Registered Devices CRUD -->
+          <div class="em-card-soft p-4 border border-slate-700 flex flex-col gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+                <i class="fa-solid fa-mobile-retro text-emerald-400"></i> Thiết Bị Đã Đăng Ký (`devices`)
+              </h4>
+              <div class="flex flex-wrap items-center gap-2">
+                <select id="crud-dev-status-filter" onchange="loadCrudDevices()" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100">
+                  <option value="">Mọi trạng thái</option>
+                  <option value="active">Đang hoạt động (Active)</option>
+                  <option value="pending">Chờ duyệt (Pending)</option>
+                  <option value="blocked">Đã khóa (Blocked)</option>
+                </select>
+                <select id="crud-dev-key-filter" onchange="loadCrudDevices()" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100">
+                  <option value="">Tất cả Mã truy cập</option>
+                </select>
+                <button type="button" onclick="loadCrudDevices()" class="em-btn em-btn-ghost em-btn-sm"><i class="fa-solid fa-rotate"></i></button>
+                <button type="button" onclick="revokeAllCrudDevices()" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5">
+                  <i class="fa-solid fa-user-slash"></i> Thu hồi tất cả thiết bị
+                </button>
+              </div>
+            </div>
+
+            <!-- Pre-approve / Add Device Row -->
+            <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-700/80 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end text-xs">
+              <div class="sm:col-span-4">
+                <div class="flex items-center justify-between mb-1">
+                  <label class="text-[11px] text-slate-400">Mã thiết bị (`device_id`):</label>
+                  <button type="button" onclick="fillThisDeviceToPreApprove()" class="text-[10px] text-indigo-400 hover:underline font-semibold">+ Điền mã máy này</button>
+                </div>
+                <input id="crud-dev-id-input" type="text" placeholder="dev_a1b2c3d4e5f60718" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100" />
+              </div>
+              <div class="sm:col-span-3">
+                <label class="block text-[11px] text-slate-400 mb-1">Tên gợi nhớ:</label>
+                <input id="crud-dev-name-input" type="text" placeholder="VD: iPhone Cô Lan" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100" />
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-[11px] text-slate-400 mb-1">Nền tảng:</label>
+                <select id="crud-dev-platform-input" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100">
+                  <option value="ios">iPhone / iPad</option>
+                  <option value="android">Samsung / Android</option>
+                  <option value="desktop" selected>Windows / Mac</option>
+                  <option value="unknown">Khác</option>
+                </select>
+              </div>
+              <div class="sm:col-span-3 flex gap-1.5">
+                <select id="crud-dev-keyid-input" class="flex-1 min-w-0 bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100">
+                  <option value="">(Dùng chung)</option>
+                </select>
+                <button type="button" onclick="submitPreApproveDevice()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold shrink-0">+ Thêm</button>
+              </div>
+            </div>
+
+            <!-- Inline Device Edit Box -->
+            <div id="crud-dev-edit-box" class="hidden p-3 rounded-xl bg-indigo-950/40 border border-indigo-600/60 flex flex-wrap items-center gap-2 text-xs">
+              <span class="font-mono text-indigo-300 font-bold" id="crud-dev-edit-id-label">dev_...</span>
+              <input id="crud-dev-edit-name" type="text" placeholder="Tên thiết bị" class="flex-1 min-w-[150px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100" />
+              <select id="crud-dev-edit-status" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="active">Active (Cho phép)</option>
+                <option value="pending">Pending (Chờ duyệt)</option>
+                <option value="blocked">Blocked (Khóa)</option>
+              </select>
+              <select id="crud-dev-edit-keyid" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"></select>
+              <button type="button" onclick="saveEditedDevice()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">Lưu</button>
+              <button type="button" onclick="closeEditDeviceBox()" class="px-2.5 py-1.5 rounded-lg bg-slate-700 text-slate-300">Đóng</button>
+            </div>
+
+            <div id="crud-dev-list-box" class="flex flex-col gap-2 max-h-[260px] overflow-y-auto custom-scrollbar pr-1"></div>
+          </div>
+        </div>
+
+        <!-- ================= TAB 4: QUẢN LÝ DỮ LIỆU NGHIỆP VỤ ================= -->
+        <div id="crud-tab-data" class="hidden flex flex-col gap-4">
+          <div class="em-seg max-w-xl">
+            <button type="button" id="crud-subtab-btn-submissions" onclick="switchCrudDataSubtab('submissions')" class="is-on">
+              <i class="fa-solid fa-file-signature"></i><span>Bài chấm (Submissions)</span>
+            </button>
+            <button type="button" id="crud-subtab-btn-exams" onclick="switchCrudDataSubtab('exams')">
+              <i class="fa-solid fa-book-open"></i><span>Đề &amp; Barem (Exams)</span>
+            </button>
+            <button type="button" id="crud-subtab-btn-gradebooks" onclick="switchCrudDataSubtab('gradebooks')">
+              <i class="fa-solid fa-file-excel"></i><span>Sổ điểm (Gradebooks)</span>
+            </button>
+          </div>
+
+          <!-- Subtab 4.1: Submissions -->
+          <div id="crud-subtab-submissions" class="em-card-soft p-4 border border-slate-700 flex flex-col gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2 flex-1">
+                <input id="crud-sub-search-input" type="text" oninput="renderCrudSubmissionsTable()" placeholder="Tìm theo tên học sinh, mã bài, tên đề..." class="flex-1 min-w-[200px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100" />
+                <select id="crud-sub-status-filter" onchange="renderCrudSubmissionsTable()" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-slate-100">
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="APPROVED">Đã duyệt (APPROVED)</option>
+                  <option value="GRADED_DRAFT">Chờ duyệt (GRADED_DRAFT)</option>
+                  <option value="FLAGGED_REVIEW">Cần xem lại (FLAGGED_REVIEW)</option>
+                </select>
+                <button type="button" onclick="loadCrudSubmissions()" class="em-btn em-btn-ghost em-btn-sm"><i class="fa-solid fa-rotate"></i></button>
+              </div>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                  <input id="crud-sub-delete-files-chk" type="checkbox" class="accent-rose-500" />
+                  <span>Xóa kèm file ảnh</span>
+                </label>
+                <button type="button" id="crud-sub-bulk-delete-btn" onclick="bulkDeleteCrudSubmissions()" disabled class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5">
+                  <i class="fa-solid fa-trash-can"></i><span>Xóa đã chọn (0)</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Quick Edit Submission Box -->
+            <div id="crud-sub-edit-box" class="hidden p-3.5 rounded-xl bg-slate-900 border border-indigo-500/60 flex flex-col gap-2.5 text-xs">
+              <div class="flex items-center justify-between">
+                <strong class="text-indigo-400">Sửa nhanh bài nộp: <span id="crud-sub-edit-id" class="font-mono"></span></strong>
+                <button type="button" onclick="closeEditCrudSubmission()" class="text-slate-400 hover:text-slate-100"><i class="fa-solid fa-xmark"></i></button>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <div class="sm:col-span-4">
+                  <label class="block text-[11px] text-slate-400 mb-1">Họ tên học sinh:</label>
+                  <input id="crud-sub-edit-name" type="text" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100" />
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-[11px] text-slate-400 mb-1">Điểm chốt:</label>
+                  <input id="crud-sub-edit-score" type="number" step="0.25" min="0" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono font-bold text-amber-300" />
+                </div>
+                <div class="sm:col-span-3">
+                  <label class="block text-[11px] text-slate-400 mb-1">Trạng thái:</label>
+                  <select id="crud-sub-edit-status" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                    <option value="APPROVED">APPROVED (Đã duyệt)</option>
+                    <option value="GRADED_DRAFT">GRADED_DRAFT (Nháp)</option>
+                    <option value="FLAGGED_REVIEW">FLAGGED_REVIEW (Cần xem)</option>
+                  </select>
+                </div>
+                <div class="sm:col-span-3">
+                  <label class="block text-[11px] text-slate-400 mb-1">Ghi chú giáo viên:</label>
+                  <input id="crud-sub-edit-note" type="text" placeholder="Lời phê / lý do sửa" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100" />
+                </div>
+              </div>
+              <div class="flex justify-end gap-2">
+                <button type="button" onclick="closeEditCrudSubmission()" class="em-btn em-btn-ghost em-btn-sm">Hủy</button>
+                <button type="button" onclick="saveEditedCrudSubmission()" class="em-btn em-btn-success em-btn-sm"><i class="fa-solid fa-check"></i><span>Lưu thay đổi</span></button>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto max-h-[340px] custom-scrollbar">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-700 text-[11px] uppercase text-slate-400">
+                    <th class="py-2 px-2.5 w-8"><input id="crud-sub-select-all" type="checkbox" onchange="toggleSelectAllCrudSubmissions(this.checked)" class="accent-indigo-500" /></th>
+                    <th class="py-2 px-2">Học sinh / Mã bài</th>
+                    <th class="py-2 px-2">Đề thi</th>
+                    <th class="py-2 px-2">Điểm số</th>
+                    <th class="py-2 px-2">Trạng thái</th>
+                    <th class="py-2 px-2 text-right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="crud-sub-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Subtab 4.2: Exams -->
+          <div id="crud-subtab-exams" class="hidden em-card-soft p-4 border border-slate-700 flex flex-col gap-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-slate-200">Danh sách Đề thi &amp; Biểu điểm chuẩn</span>
+              <div class="flex items-center gap-2">
+                <button type="button" onclick="loadCrudExams()" class="em-btn em-btn-ghost em-btn-sm"><i class="fa-solid fa-rotate"></i></button>
+                <button type="button" onclick="closeCrudManageModal(); openRubricModal();" class="em-btn em-btn-primary em-btn-sm"><i class="fa-solid fa-plus"></i><span>Tạo Đề &amp; Barem mới</span></button>
+              </div>
+            </div>
+            <div id="crud-exam-edit-box" class="hidden p-3 rounded-xl bg-slate-900 border border-indigo-500/60 flex flex-wrap items-center gap-2 text-xs">
+              <span class="font-mono font-bold text-indigo-400" id="crud-exam-edit-id"></span>
+              <input id="crud-exam-edit-title" type="text" placeholder="Tiêu đề đề thi" class="flex-1 min-w-[200px] bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100" />
+              <input id="crud-exam-edit-grade" type="number" min="1" max="12" value="9" class="w-20 bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 text-center" />
+              <button type="button" onclick="saveEditedCrudExam()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">Lưu</button>
+              <button type="button" onclick="closeEditCrudExam()" class="px-2.5 py-1.5 rounded-lg bg-slate-700 text-slate-300">Đóng</button>
+            </div>
+            <div id="crud-exams-list-box" class="flex flex-col gap-2 max-h-[340px] overflow-y-auto custom-scrollbar pr-1"></div>
+          </div>
+
+          <!-- Subtab 4.3: Gradebooks -->
+          <div id="crud-subtab-gradebooks" class="hidden em-card-soft p-4 border border-slate-700 flex flex-col gap-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-slate-200">Danh sách Sổ điểm Excel (`.xlsx`)</span>
+              <div class="flex items-center gap-2">
+                <button type="button" onclick="loadCrudGradebooks()" class="em-btn em-btn-ghost em-btn-sm"><i class="fa-solid fa-rotate"></i></button>
+                <button type="button" onclick="closeCrudManageModal(); openGradebookModal();" class="em-btn em-btn-primary em-btn-sm"><i class="fa-solid fa-table"></i><span>Mở Trình điền Bảng điểm</span></button>
+              </div>
+            </div>
+            <div id="crud-gb-edit-box" class="hidden p-3 rounded-xl bg-slate-900 border border-cyan-500/60 flex flex-wrap items-center gap-2 text-xs">
+              <span class="font-mono font-bold text-cyan-400" id="crud-gb-edit-id"></span>
+              <input id="crud-gb-edit-name" type="text" placeholder="Tên bảng điểm Excel" class="flex-1 min-w-[200px] bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100" />
+              <input id="crud-gb-edit-exam" type="text" placeholder="Mã đề (AUTO)" class="w-36 bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100" />
+              <button type="button" onclick="saveEditedCrudGradebook()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">Lưu</button>
+              <button type="button" onclick="closeEditCrudGradebook()" class="px-2.5 py-1.5 rounded-lg bg-slate-700 text-slate-300">Đóng</button>
+            </div>
+            <div id="crud-gb-list-box" class="flex flex-col gap-2 max-h-[340px] overflow-y-auto custom-scrollbar pr-1"></div>
+          </div>
+        </div>
+
+        <!-- ================= TAB 5: CÀI APP $0 ================= -->
+        <div id="crud-tab-install" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-5 em-card-soft p-4 border border-slate-700 flex flex-col items-center text-center gap-3">
+            <span class="em-chip em-chip-green">Miễn phí $0 · Không cần App Store / Google Play</span>
+            <h4 class="text-sm font-bold text-slate-100">Quét QR Cài App cho iPhone &amp; Samsung</h4>
+            <div class="bg-white p-3 rounded-2xl shadow">
+              <img id="crud-install-qr-img" src="" alt="QR Cổng Cài App /install" class="w-44 h-44 object-contain" />
+            </div>
+            <div class="w-full flex gap-1.5">
+              <input id="crud-install-url-input" type="text" readonly class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono text-sky-300" />
+              <button type="button" onclick="copyCrudInstallUrl()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">Copy</button>
+              <a href="/install" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-bold flex items-center">Mở</a>
+            </div>
+            <div class="w-full grid grid-cols-2 gap-2 pt-1">
+              <a id="crud-btn-test-ios" href="/api/v1/app/ios-profile.mobileconfig" class="py-2 px-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5">
+                <i class="fa-brands fa-apple"></i><span>Tải .mobileconfig</span>
+              </a>
+              <a id="crud-btn-test-apk" href="/api/v1/app/download/apk" class="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5">
+                <i class="fa-brands fa-android"></i><span>Tải EduMarkAI.apk</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="lg:col-span-7 em-card-soft p-4 border border-slate-700 flex flex-col gap-4 text-xs">
+            <div>
+              <h4 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+                <i class="fa-solid fa-box-open text-emerald-400"></i> Quản trị Gói Cài Đặt `EduMarkAI.apk`
+              </h4>
+              <p class="text-[11px] text-slate-400 mt-0.5">
+                iPhone dùng hồ sơ WebClip <code>.mobileconfig</code> tự sinh động theo domain; Samsung/Android hỗ trợ cài PWA 1-chạm hoặc tải trực tiếp file <code>.apk</code> bên dưới.
+              </p>
+            </div>
+
+            <div id="crud-apk-status-box" class="p-3 rounded-xl bg-slate-900 border border-slate-700 text-slate-300">
+              Đang kiểm tra trạng thái gói cài đặt APK...
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-700 flex flex-col gap-2.5">
+              <label class="font-bold text-slate-200">1. Upload trực tiếp file <code>.apk</code> lên Server (`backend/data/EduMarkAI.apk`):</label>
+              <div class="flex flex-wrap items-center gap-2">
+                <input id="crud-apk-file-input" type="file" accept=".apk,application/vnd.android.package-archive" class="flex-1 text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-600 file:text-white hover:file:bg-emerald-500 cursor-pointer" />
+                <button type="button" id="crud-apk-upload-btn" onclick="uploadCrudApkFile()" class="em-btn em-btn-success em-btn-sm">
+                  <i class="fa-solid fa-cloud-arrow-up"></i><span>Upload .apk</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-700 flex flex-col gap-2">
+              <label class="font-bold text-slate-200">2. Link tải APK dự phòng ngoài Cloud / GitHub Release (`public_apk_url`):</label>
+              <div class="flex gap-2">
+                <input id="crud-public-apk-url-input" type="url" placeholder="https://github.com/.../releases/download/latest-apk/EduMarkAI.apk" class="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 font-mono text-slate-100" />
+                <button type="button" onclick="saveCrudPublicApkUrl()" class="em-btn em-btn-primary em-btn-sm">
+                  <i class="fa-solid fa-floppy-disk"></i><span>Lưu URL</span>
+                </button>
+              </div>
+              <p class="text-[11px] text-slate-400">Khi chưa upload file local trên đĩa, <code>/api/v1/app/download/apk</code> sẽ tự động chuyển hướng sang địa chỉ này.</p>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- Access Gate Modal (Hiện tự động khi bị chặn E009 IP hoặc E010 Giới hạn thiết bị / Mã truy cập) -->
+  <div id="access-gate-modal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
+    <div class="em-card border border-slate-700 max-w-lg w-full p-6 flex flex-col gap-4">
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <span class="em-ico em-i-magenta"><i class="fa-solid fa-shield-cat"></i></span>
+          <div>
+            <span id="gate-error-code" class="em-chip em-chip-magenta !h-6 !text-[11px] font-mono">E010 · GIỚI HẠN THIẾT BỊ</span>
+            <h3 id="gate-error-title" class="text-base font-bold text-slate-100 mt-1">Cần xác thực quyền truy cập thiết bị</h3>
+          </div>
+        </div>
+        <button type="button" onclick="window.EduMarkAccess && window.EduMarkAccess.closeAccessGateModal()" class="text-slate-400 hover:text-slate-100"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <p id="gate-error-message" class="text-xs text-slate-200 leading-relaxed bg-slate-800 border border-slate-700 rounded-xl p-3">
+        Thiết bị hiện tại chưa được cấp Mã truy cập hoặc đã vượt quá số lượng thiết bị cho phép.
+      </p>
+
+      <div class="grid grid-cols-2 gap-2.5 text-xs bg-slate-900/70 border border-slate-700 rounded-xl p-3">
+        <div>
+          <span class="text-[10px] uppercase font-bold text-slate-400 block">Địa chỉ IP hiện tại</span>
+          <strong id="gate-client-ip" class="font-mono text-sky-300">—</strong>
+        </div>
+        <div>
+          <span class="text-[10px] uppercase font-bold text-slate-400 block">Thiết bị (<span id="gate-device-name">Web</span>)</span>
+          <div class="flex items-center gap-1.5">
+            <strong id="gate-device-id" class="font-mono text-amber-300 truncate">dev_...</strong>
+            <button type="button" onclick="copyGateDeviceId()" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 shrink-0" title="Copy mã thiết bị"><i class="fa-regular fa-copy"></i></button>
+          </div>
+        </div>
+        <div id="gate-slot-pill" class="hidden col-span-2 text-[11px] font-mono text-rose-300 pt-1 border-t border-slate-800"></div>
+      </div>
+
+      <div id="gate-feedback-msg" class="hidden"></div>
+
+      <div class="flex flex-col gap-2">
+        <label class="text-xs font-bold text-slate-200">Nhập Mã truy cập (`Access Key`) do Quản trị viên cấp:</label>
+        <div class="flex gap-2">
+          <input id="gate-access-key-input" type="text" placeholder="VD: GV-TOAN-01 hoặc EM-XXXX-XXXX" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono uppercase text-slate-100 focus:outline-none focus:border-indigo-500" />
+          <button type="button" id="gate-btn-activate-key" onclick="activateGateAccessKey()" class="em-btn em-btn-primary">
+            <i class="fa-solid fa-key"></i><span>Kích hoạt lại</span>
+          </button>
+        </div>
+      </div>
+
+      <details class="border-t border-slate-700 pt-3 text-xs">
+        <summary class="cursor-pointer font-semibold text-slate-400 hover:text-slate-200">
+          <i class="fa-solid fa-user-shield text-amber-400 mr-1"></i>Bạn là Quản trị viên? Mở khóa cứu hộ bằng Admin Token
+        </summary>
+        <div class="mt-2.5 flex gap-2">
+          <input id="gate-admin-token-input" type="password" placeholder="Nhập X-Admin-Token để vượt chặn &amp; mở Quản trị" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 font-mono text-xs text-slate-100" />
+          <button type="button" onclick="rescueWithAdminTokenFromGate()" class="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold shrink-0">
+            Mở Quản trị
+          </button>
+        </div>
+      </details>
     </div>
   </div>
 </body>

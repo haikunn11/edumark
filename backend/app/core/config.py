@@ -10,13 +10,18 @@ _DATA_DIR = os.path.join(_BACKEND_DIR, "data")
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "EduMark AI - Hệ thống Chấm bài Tự động Thông minh"
-    VERSION: str = "0.7.1"
+    VERSION: str = "0.9.0"
     API_V1_STR: str = "/api/v1"
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "local")
 
-    # Security & CORS
+    # Security, Proxy & App Distribution (v0.9.0)
     ADMIN_API_TOKEN: str = os.getenv("ADMIN_API_TOKEN", "")
     CORS_ORIGINS: str = os.getenv("CORS_ORIGINS", "*")
+    TRUST_PROXY_HEADERS: bool = os.getenv("TRUST_PROXY_HEADERS", "true").lower() in ("1", "true", "yes")
+    PUBLIC_APK_DOWNLOAD_URL: str = os.getenv(
+        "PUBLIC_APK_DOWNLOAD_URL",
+        "https://github.com/haikunn11/edumark/releases/download/latest-apk/EduMarkAI.apk",
+    )
 
     # AI Model & Provider Auth Settings
     AI_PROVIDER: str = os.getenv("AI_PROVIDER", "openai")  # "openai" hoặc "gemini"
@@ -53,4 +58,5 @@ class Settings(BaseSettings):
 
 settings = Settings()
 os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-os.makedirs(os.path.dirname(os.path.abspath(settings.DB_PATH)), exist_ok=True)
+if settings.DB_PATH != ":memory:":
+    os.makedirs(os.path.dirname(os.path.abspath(settings.DB_PATH)), exist_ok=True)

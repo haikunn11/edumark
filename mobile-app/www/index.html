@@ -30,7 +30,7 @@
     }
     .card {
       width: 100%;
-      max-width: 420px;
+      max-width: 430px;
       background: var(--card);
       border-radius: 24px;
       padding: 26px 22px;
@@ -39,8 +39,14 @@
     .brand {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 12px;
       margin-bottom: 14px;
+    }
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
     }
     .logo-badge {
       width: 48px;
@@ -57,6 +63,15 @@
     }
     h1 { margin: 0; font-size: 20px; font-weight: 800; }
     .sub { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .ver-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: #EFF6FF;
+      color: var(--blue);
+      flex-shrink: 0;
+    }
     .spinner-box {
       display: flex;
       flex-direction: column;
@@ -74,8 +89,11 @@
       animation: spin 0.8s linear infinite;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
+    .field-group { margin-top: 12px; }
+    .field-group:first-child { margin-top: 0; }
     label { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
-    input[type="url"] {
+    input[type="url"],
+    input[type="text"] {
       width: 100%;
       padding: 12px 14px;
       border-radius: 12px;
@@ -84,8 +102,20 @@
       color: var(--ink);
       background: #F8FAFC;
       outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
-    input[type="url"]:focus { border-color: var(--blue); background: #fff; }
+    input[type="url"]:focus,
+    input[type="text"]:focus { border-color: var(--blue); background: #fff; }
+    input.akey-highlight {
+      border-color: #D97706;
+      background: #FFFBEB;
+      box-shadow: 0 0 0 3px rgba(246, 175, 47, 0.25);
+    }
+    .akey-input {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
     .quick-row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
     .chip-btn {
       flex: 1;
@@ -114,14 +144,33 @@
     .primary-btn:disabled { opacity: 0.65; }
     .msg {
       margin-top: 12px;
-      padding: 10px 12px;
+      padding: 11px 13px;
       border-radius: 12px;
-      font-size: 12px;
-      line-height: 1.45;
+      font-size: 12.5px;
+      line-height: 1.48;
       display: none;
     }
     .msg.err { display: block; background: #FFF1F2; color: var(--rose); border: 1px solid #FECDD3; }
+    .msg.warn { display: block; background: #FFFBEB; color: #92400E; border: 1.5px solid #FCD34D; }
     .msg.ok { display: block; background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
+    .device-meta {
+      margin-top: 12px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      background: #F1F5F9;
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      word-break: break-all;
+    }
+    .device-meta code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-weight: 700;
+      color: var(--ink);
+    }
     .hint {
       margin-top: 14px;
       padding-top: 12px;
@@ -136,35 +185,49 @@
 <body>
   <div class="card">
     <div class="brand">
-      <div class="logo-badge">E</div>
-      <div>
-        <h1>EduMark AI</h1>
-        <p class="sub">Chụp &amp; Chấm bài tự luận viết tay</p>
+      <div class="brand-left">
+        <div class="logo-badge">E</div>
+        <div>
+          <h1>EduMark AI</h1>
+          <p class="sub">Chụp &amp; Chấm bài tự luận viết tay</p>
+        </div>
       </div>
+      <span class="ver-pill">v0.9.0</span>
     </div>
 
     <div id="view-connecting" class="spinner-box">
       <div class="spinner"></div>
-      <div style="font-size:14px;font-weight:700;" id="conn-title">Đang kết nối tới Server EduMark AI...</div>
+      <div style="font-size:14px;font-weight:700;" id="conn-title">Đang kiểm tra kết nối &amp; quyền thiết bị...</div>
       <div style="font-size:12px;color:#475569;word-break:break-all;" id="conn-url"></div>
-      <button type="button" class="chip-btn" style="margin-top:6px;flex:none;padding:8px 14px;" onclick="showSettings('')">Đổi địa chỉ Server</button>
+      <button type="button" class="chip-btn" style="margin-top:6px;flex:none;padding:8px 14px;" onclick="showSettings('', '')">Đổi Server / Nhập Mã truy cập</button>
     </div>
 
     <div id="view-settings" class="hidden">
-      <label for="server-url-input">Địa chỉ Server EduMark AI (HTTPS hoặc LAN)</label>
-      <input id="server-url-input" type="url" placeholder="https://edumark-ai-843912880185.asia-southeast1.run.app" autocomplete="off" />
+      <div id="status-msg" class="msg"></div>
 
-      <div class="quick-row">
-        <button type="button" class="chip-btn" onclick="fillPreset('https://edumark-ai-843912880185.asia-southeast1.run.app')">Google Cloud Run 24/7</button>
-        <button type="button" class="chip-btn" onclick="fillPreset('https://y.tail03c7eb.ts.net')">Tailscale PC (cục bộ)</button>
+      <div class="field-group" style="margin-top:12px;">
+        <label for="server-url-input">Địa chỉ Server EduMark AI (HTTPS hoặc LAN)</label>
+        <input id="server-url-input" type="url" placeholder="https://edumark-ai-843912880185.asia-southeast1.run.app" autocomplete="off" />
+
+        <div class="quick-row">
+          <button type="button" class="chip-btn" onclick="fillPreset('https://edumark-ai-843912880185.asia-southeast1.run.app')">Google Cloud Run 24/7</button>
+          <button type="button" class="chip-btn" onclick="fillPreset('https://y.tail03c7eb.ts.net')">Tailscale PC (cục bộ)</button>
+        </div>
+      </div>
+
+      <div class="field-group" id="access-key-wrap">
+        <label for="access-key-input">Mã truy cập (nếu có)</label>
+        <input id="access-key-input" class="akey-input" type="text" placeholder="VD: GV-TOAN-01 (để trống nếu không yêu cầu)" autocomplete="off" autocapitalize="characters" />
       </div>
 
       <button type="button" id="btn-connect" class="primary-btn" onclick="connectAndOpen()">Kiểm tra &amp; Mở App</button>
 
-      <div id="status-msg" class="msg"></div>
+      <div class="device-meta">
+        <span>Mã thiết bị APK: <code id="apk-device-id">dev_...</code></span>
+      </div>
 
       <div class="hint">
-        <strong>Mẹo kết nối:</strong> Mặc định App kết nối thẳng lên <strong>Google Cloud Run 24/7</strong> (không cần bật máy tính). Nếu muốn dùng máy tính nội bộ, chọn <code>Tailscale PC</code> hoặc nhập địa chỉ LAN.
+        <strong>Mẹo kết nối:</strong> Mặc định App kết nối thẳng lên <strong>Google Cloud Run 24/7</strong>. Nếu Server bật giới hạn thiết bị hoặc cấp quyền giáo viên, hãy điền <strong>Mã truy cập</strong> vào ô trên.
       </div>
     </div>
   </div>
@@ -172,6 +235,64 @@
   <script>
     const DEFAULT_SERVER_URL = 'https://edumark-ai-843912880185.asia-southeast1.run.app';
     const STORAGE_KEY = 'edumark_server_url';
+    const DEVICE_ID_KEY = 'edumark_device_id';
+    const ACCESS_KEY_STORAGE = 'edumark_access_key';
+    let memDeviceId = '';
+
+    function generateRandomHex(byteLen) {
+      const arr = new Uint8Array(byteLen);
+      if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        window.crypto.getRandomValues(arr);
+      } else {
+        for (let i = 0; i < byteLen; i++) {
+          arr[i] = Math.floor(Math.random() * 256);
+        }
+      }
+      return Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function getOrCreateDeviceId() {
+      try {
+        const existing = (localStorage.getItem(DEVICE_ID_KEY) || '').trim();
+        if (/^[A-Za-z0-9._-]{6,80}$/.test(existing)) {
+          memDeviceId = existing;
+          return existing;
+        }
+      } catch (e) {}
+
+      if (memDeviceId && /^[A-Za-z0-9._-]{6,80}$/.test(memDeviceId)) {
+        return memDeviceId;
+      }
+
+      const nextId = 'dev_' + generateRandomHex(8);
+      memDeviceId = nextId;
+      try { localStorage.setItem(DEVICE_ID_KEY, nextId); } catch (e) {}
+      return nextId;
+    }
+
+    function normalizeAccessKey(raw) {
+      return (raw || '').trim().toUpperCase();
+    }
+
+    function savedAccessKey() {
+      try {
+        return normalizeAccessKey(localStorage.getItem(ACCESS_KEY_STORAGE) || '');
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function saveAccessKey(raw) {
+      const clean = normalizeAccessKey(raw);
+      try {
+        if (clean) {
+          localStorage.setItem(ACCESS_KEY_STORAGE, clean);
+        } else {
+          localStorage.removeItem(ACCESS_KEY_STORAGE);
+        }
+      } catch (e) {}
+      return clean;
+    }
 
     function normalizeUrl(raw) {
       let s = (raw || '').trim().replace(/\/+$/, '');
@@ -196,51 +317,142 @@
       document.getElementById('server-url-input').value = url;
     }
 
-    function showSettings(errText) {
+    function showSettings(errText, errorCode) {
       document.getElementById('view-connecting').classList.add('hidden');
       document.getElementById('view-settings').classList.remove('hidden');
-      document.getElementById('server-url-input').value = savedUrl();
+
+      const urlInp = document.getElementById('server-url-input');
+      if (!urlInp.value) urlInp.value = savedUrl();
+
+      const keyInp = document.getElementById('access-key-input');
+      if (!keyInp.value) keyInp.value = savedAccessKey();
+
+      const didEl = document.getElementById('apk-device-id');
+      if (didEl) didEl.textContent = getOrCreateDeviceId();
+
+      const isKeyIssue = errorCode === 'E010';
+      keyInp.classList.toggle('akey-highlight', isKeyIssue);
+
       const msg = document.getElementById('status-msg');
       if (errText) {
-        msg.className = 'msg err';
+        msg.className = isKeyIssue ? 'msg warn' : 'msg err';
         msg.textContent = errText;
+        if (isKeyIssue) {
+          setTimeout(() => { try { keyInp.focus(); } catch (e) {} }, 60);
+        }
       } else {
         msg.className = 'msg';
         msg.textContent = '';
       }
     }
 
-    async function pingServer(baseUrl) {
+    function formatAccessDeniedMessage(errorCode, serverMessage, clientIp) {
+      if (errorCode === 'E009') {
+        const ipNote = clientIp ? ' (IP hiện tại: ' + clientIp + ')' : '';
+        return '⛔ Chặn địa chỉ IP (E009)' + ipNote + ': ' +
+          (serverMessage || 'Mạng hiện tại không nằm trong danh sách cho phép của Server.') +
+          ' — Vui lòng đổi Wi-Fi/4G hoặc nhờ Quản trị viên mở khóa IP.';
+      }
+      return '🔒 Hạn chế thiết bị / Mã truy cập (E010): ' +
+        (serverMessage || 'Server yêu cầu Mã truy cập giáo viên hợp lệ hoặc đã đạt số thiết bị tối đa.') +
+        ' — Hãy nhập Mã truy cập vào ô bên dưới rồi bấm "Kiểm tra & Mở App".';
+    }
+
+    async function checkServerAccess(baseUrl, accessKeyValue) {
+      const did = getOrCreateDeviceId();
+      const akey = normalizeAccessKey(accessKeyValue);
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 5000);
+      const t = setTimeout(() => ctrl.abort(), 6500);
+
+      const headers = {
+        'X-Device-Id': did,
+        'X-Access-Key': akey,
+      };
+
       try {
-        const res = await fetch(baseUrl + '/health', { method: 'GET', cache: 'no-store', signal: ctrl.signal });
-        return res.ok;
+        const res = await fetch(baseUrl + '/api/v1/access/check', {
+          method: 'GET',
+          headers: headers,
+          cache: 'no-store',
+          signal: ctrl.signal,
+        });
+
+        if (res.status === 404) {
+          const fallbackRes = await fetch(baseUrl + '/health', {
+            method: 'GET',
+            cache: 'no-store',
+            signal: ctrl.signal,
+          });
+          return { reachable: fallbackRes.ok, allowed: fallbackRes.ok, errorCode: '', message: '', clientIp: '' };
+        }
+
+        const raw = await res.json().catch(() => ({}));
+        const payload = (raw && raw.detail && typeof raw.detail === 'object') ? raw.detail : raw;
+
+        if (res.status === 403 || (res.ok && payload && payload.allowed === false)) {
+          const code = (payload && payload.error_code) || (payload && payload.ip_allowed === false ? 'E009' : 'E010');
+          const msgText = (payload && payload.message) || (raw && typeof raw.detail === 'string' ? raw.detail : '');
+          const ipText = (payload && payload.client_ip) || '';
+          return {
+            reachable: true,
+            allowed: false,
+            status: res.status,
+            errorCode: code,
+            message: msgText,
+            clientIp: ipText,
+          };
+        }
+
+        if (!res.ok) {
+          return { reachable: false, allowed: false, status: res.status, errorCode: '', message: '', clientIp: '' };
+        }
+
+        return {
+          reachable: true,
+          allowed: true,
+          status: res.status,
+          errorCode: '',
+          message: (payload && payload.message) || '',
+          clientIp: (payload && payload.client_ip) || '',
+        };
       } finally {
         clearTimeout(t);
       }
     }
 
-    function openApp(baseUrl) {
-      window.location.replace(baseUrl + '/app?from=apk');
+    function openApp(baseUrl, accessKeyOverride) {
+      const did = getOrCreateDeviceId();
+      const akey = typeof accessKeyOverride === 'string' ? normalizeAccessKey(accessKeyOverride) : savedAccessKey();
+      const targetUrl = baseUrl + '/app?from=apk&did=' + encodeURIComponent(did) + '&akey=' + encodeURIComponent(akey);
+      window.location.replace(targetUrl);
     }
 
     async function connectAndOpen() {
       const btn = document.getElementById('btn-connect');
       const msg = document.getElementById('status-msg');
       const url = normalizeUrl(document.getElementById('server-url-input').value);
+      const akey = saveAccessKey(document.getElementById('access-key-input').value);
+
       btn.disabled = true;
-      btn.textContent = 'Đang kiểm tra kết nối...';
+      btn.textContent = 'Đang kiểm tra kết nối & quyền truy cập...';
       msg.className = 'msg';
       try {
-        const ok = await pingServer(url);
-        if (!ok) throw new Error('Server phản hồi lỗi.');
+        const check = await checkServerAccess(url, akey);
+        if (!check.reachable) {
+          throw new Error('Server phản hồi lỗi.');
+        }
         saveUrl(url);
+
+        if (!check.allowed) {
+          showSettings(formatAccessDeniedMessage(check.errorCode, check.message, check.clientIp), check.errorCode || 'E010');
+          return;
+        }
+
         msg.className = 'msg ok';
-        msg.textContent = 'Kết nối thành công! Đang mở EduMark AI...';
-        openApp(url);
+        msg.textContent = 'Xác thực thành công! Đang mở EduMark AI...';
+        openApp(url, akey);
       } catch (err) {
-        showSettings('Không kết nối được tới ' + url + '. Hãy kiểm tra server trên máy tính đang bật hoặc thử link LAN/Cloud.');
+        showSettings('Không kết nối được tới ' + url + '. Hãy kiểm tra server đang bật hoặc thử đổi địa chỉ Cloud/LAN.', '');
       } finally {
         btn.disabled = false;
         btn.textContent = 'Kiểm tra & Mở App';
@@ -248,22 +460,32 @@
     }
 
     window.addEventListener('DOMContentLoaded', async () => {
+      const did = getOrCreateDeviceId();
+      const didEl = document.getElementById('apk-device-id');
+      if (didEl) didEl.textContent = did;
+
       const qp = new URLSearchParams(window.location.search);
       if (qp.get('change') === '1') {
-        showSettings('');
+        showSettings('', '');
         return;
       }
+
       const target = savedUrl();
+      const akey = savedAccessKey();
       document.getElementById('conn-url').textContent = target;
       try {
-        const ok = await pingServer(target);
-        if (ok) {
-          openApp(target);
+        const check = await checkServerAccess(target, akey);
+        if (check.reachable && check.allowed) {
+          openApp(target, akey);
           return;
         }
-        showSettings('Server ' + target + ' chưa phản hồi. Vui lòng bật server hoặc đổi địa chỉ khác.');
+        if (check.reachable && !check.allowed) {
+          showSettings(formatAccessDeniedMessage(check.errorCode, check.message, check.clientIp), check.errorCode || 'E010');
+          return;
+        }
+        showSettings('Server ' + target + ' chưa phản hồi. Vui lòng bật server hoặc đổi địa chỉ khác.', '');
       } catch (e) {
-        showSettings('Không liên lạc được tới ' + target + '. Hãy kiểm tra kết nối mạng / server.');
+        showSettings('Không liên lạc được tới ' + target + '. Hãy kiểm tra kết nối mạng / server.', '');
       }
     });
   </script>

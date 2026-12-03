@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#DCE4EC">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="EduMark AI">
+  <title>Cài Đặt App EduMark AI Miễn Phí — iPhone, Samsung &amp; Máy Tính</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- v0.7 / v0.9 Floating Cards: bảng màu qua biến CSS + áp theme Sáng/Tối (PHẢI đứng ngay sau Tailwind CDN) -->
+  <script src="/static/theme.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap">
+  <link rel="stylesheet" href="/static/theme.css">
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
+  <link rel="manifest" href="/static/manifest.json">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <script src="/static/device-client.js"></script>
+  <style>
+    body { -webkit-tap-highlight-color: transparent; }
+    details.em-accordion > summary { list-style: none; cursor: pointer; }
+    details.em-accordion > summary::-webkit-details-marker { display: none; }
+    details.em-accordion[open] .em-acc-chevron { transform: rotate(180deg); }
+    .em-step-badge {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      display: inline-grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 12px;
+      flex: none;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans transition-colors duration-200">
+
+  <!-- Top Header (Floating Cards v0.7 / v0.9) -->
+  <header class="sticky top-0 z-40 bg-slate-900/95 backdrop-blur px-4 sm:px-6 h-[64px] shrink-0 flex items-center justify-between gap-3 select-none" style="box-shadow: 0 1px 0 var(--em-line);">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <a href="/app" class="em-logo text-[24px] sm:text-[26px]" title="EduMark AI">edumark<svg class="em-sparks" width="20" height="18" viewBox="0 0 22 20" aria-hidden="true"><g stroke-width="3.2" stroke-linecap="round"><path d="M4 12 L2 6" stroke="#F6AF2F"/><path d="M8.5 10 L9 3" stroke="#3382BF"/><path d="M13 11 L17 5" stroke="#6FB043"/><path d="M15 15 L20.5 13" stroke="#CF2967"/></g></svg></a>
+      <span id="install-version-chip" class="em-chip em-chip-soft !h-6 !px-2 !text-[10px] em-num">v0.9.0</span>
+      <span class="hidden md:inline-flex em-chip em-chip-green !h-6 !text-[11px]"><i class="fa-solid fa-circle-check"></i> Cài App Miễn Phí $0</span>
+    </div>
+    <div class="flex items-center gap-2 shrink-0">
+      <button type="button" onclick="toggleInstallTheme()" class="em-iconbtn !w-9 !h-9" title="Đổi giao diện Sáng / Tối">
+        <i id="install-dark-icon" class="fa-solid fa-moon"></i>
+      </button>
+      <a href="/" class="em-btn em-btn-ghost em-btn-sm hidden sm:inline-flex" title="Bảng điều khiển Máy tính">
+        <i class="fa-solid fa-desktop"></i> <span>Desktop</span>
+      </a>
+      <a href="/app" class="em-btn em-btn-primary em-btn-sm" title="Mở ngay App Chấm Bài">
+        <i class="fa-solid fa-camera"></i> <span>Mở App</span>
+      </a>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="w-full max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8 flex-1 flex flex-col gap-5">
+
+    <!-- 1. Cảnh báo In-App Browser (Zalo / Messenger / Facebook / TikTok) -->
+    <section id="inapp-browser-banner" class="hidden em-card p-4 sm:p-5 border-2 border-amber-500/80 flex flex-col gap-3" role="alert">
+      <div class="flex items-start gap-3">
+        <div class="em-ico em-i-orange shrink-0">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+        </div>
+        <div class="min-w-0 flex-1 flex flex-col gap-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="em-chip em-chip-orange !h-6 !text-[11px]">Cảnh báo trình duyệt nhúng <strong id="inapp-detected-name">Zalo / Messenger</strong></span>
+          </div>
+          <h2 class="text-base font-extrabold text-slate-100 leading-snug">
+            Hãy mở trang này bằng Safari hoặc Chrome để cài đặt ứng dụng!
+          </h2>
+          <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+            Trình duyệt bên trong <strong>Zalo, Messenger, Facebook, TikTok</strong> tự động chặn tải hồ sơ iPhone (<code>.mobileconfig</code>) và chặn cài đặt Web App.
+          </p>
+        </div>
+      </div>
+      <div class="em-card-soft p-3.5 flex flex-col gap-2 text-xs sm:text-sm text-slate-200">
+        <div class="flex items-center gap-2 font-semibold text-slate-100">
+          <span class="em-step-badge bg-amber-500 text-white">1</span>
+          <span>Bấm biểu tượng dấu ba chấm <strong class="em-num px-1.5 py-0.5 rounded bg-slate-900">⋯</strong> hoặc <strong class="em-num px-1.5 py-0.5 rounded bg-slate-900">⋮</strong> ở góc phải trên cùng màn hình.</span>
+        </div>
+        <div class="flex items-center gap-2 font-semibold text-slate-100">
+          <span class="em-step-badge bg-indigo-600 text-white">2</span>
+          <span>Chọn <strong>"Mở bằng trình duyệt"</strong> (<strong>Safari</strong> trên iPhone hoặc <strong>Chrome / Samsung Internet</strong> trên Android).</span>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2.5">
+        <button type="button" id="btn-copy-inapp-url" onclick="copyInstallLink('inapp')" class="em-btn em-btn-primary em-btn-sm">
+          <i class="fa-regular fa-copy"></i> <span>Sao chép link để dán vào Safari / Chrome</span>
+        </button>
+        <span id="inapp-copy-feedback" class="text-xs font-semibold text-emerald-400 hidden">
+          <i class="fa-solid fa-check"></i> Đã sao chép link cài đặt!
+        </span>
+      </div>
+    </section>
+
+    <!-- 2. Hero Card & Bộ chuyển 3 Tab thiết bị -->
+    <section class="em-card p-5 sm:p-6 flex flex-col gap-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-3.5">
+          <img src="/static/icons/icon-180.png" alt="EduMark AI Icon" onerror="this.style.display='none';document.getElementById('hero-fallback-ico').classList.remove('hidden');" class="w-14 h-14 rounded-2xl shadow-md shrink-0 object-cover bg-indigo-600">
+          <div id="hero-fallback-ico" class="hidden w-14 h-14 rounded-2xl bg-indigo-600 text-white font-extrabold text-2xl grid place-items-center shrink-0">E</div>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <h1 id="install-app-title" class="text-lg sm:text-xl font-extrabold text-slate-100 tracking-tight">Cài Đặt Ứng Dụng EduMark AI</h1>
+              <span id="detected-device-badge" class="em-chip em-chip-cyan !h-6 !text-[11px]">
+                <i class="fa-solid fa-mobile-screen-button"></i> <span id="detected-device-text">Tự nhận diện thiết bị</span>
+              </span>
+            </div>
+            <p class="text-xs sm:text-sm text-slate-300 mt-1">
+              Chụp &amp; chấm bài tự luận viết tay chuẩn xác — Cài trực tiếp lên màn hình chính điện thoại, <strong>miễn phí $0, không cần tài khoản chợ ứng dụng</strong>.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Segmented 3-Tab Switcher -->
+      <div class="em-seg flex-wrap sm:flex-nowrap" role="tablist" aria-label="Chọn thiết bị cài đặt">
+        <button type="button" id="tab-btn-ios" role="tab" onclick="selectInstallTab('ios')" class="is-on !h-10 !text-xs sm:!text-sm">
+          <i class="fa-brands fa-apple text-base"></i> <span>iPhone / iPad</span>
+        </button>
+        <button type="button" id="tab-btn-android" role="tab" onclick="selectInstallTab('android')" class="!h-10 !text-xs sm:!text-sm">
+          <i class="fa-brands fa-android text-base"></i> <span>Samsung / Android</span>
+        </button>
+        <button type="button" id="tab-btn-qr" role="tab" onclick="selectInstallTab('qr')" class="!h-10 !text-xs sm:!text-sm">
+          <i class="fa-solid fa-qrcode text-sm"></i> <span>Máy tính / Mã QR</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 3A. PANEL IPHONE / IPAD -->
+    <section id="install-panel-ios" class="flex flex-col gap-4" role="tabpanel">
+      <!-- Cách 1: Hồ sơ .mobileconfig -->
+      <div class="em-card p-5 sm:p-6 flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="em-chip em-chip-green"><i class="fa-solid fa-star"></i> Cách 1 · Khuyên dùng cho iPhone / iPad (1 chạm)</span>
+          <span class="text-[11px] font-semibold text-slate-400">Vĩnh viễn · Không hết hạn sau 7 ngày</span>
+        </div>
+        <div>
+          <h2 class="text-base sm:text-lg font-extrabold text-slate-100">Cài đặt qua Hồ sơ Ứng dụng Apple (<code>.mobileconfig</code>)</h2>
+          <p class="text-xs sm:text-sm text-slate-300 mt-1">
+            Tạo biểu tượng <strong>EduMark AI</strong> sắc nét ngoài Màn hình chính, mở tràn viền toàn màn hình như App gốc và bật sẵn Camera sau chụp bài.
+          </p>
+        </div>
+
+        <a id="btn-ios-mobileconfig" href="/api/v1/app/ios-profile.mobileconfig" class="em-btn em-btn-primary !h-12 !text-sm sm:!text-base w-full shadow-lg no-underline">
+          <i class="fa-brands fa-apple text-lg"></i>
+          <span>Tải Hồ Sơ Cài Đặt iPhone (.mobileconfig)</span>
+        </a>
+
+        <div class="em-card-soft p-4 flex flex-col gap-3">
+          <p class="em-eyebrow">3 bước kích hoạt nhanh trong 15 giây</p>
+          <div class="flex items-start gap-3 text-xs sm:text-sm text-slate-200">
+            <span class="em-step-badge bg-indigo-600 text-white">1</span>
+            <div>Bấm nút tải phía trên trên trình duyệt <strong>Safari</strong> → chọn <strong>Cho phép (Allow)</strong> khi hộp thoại hiện ra.</div>
+          </div>
+          <div class="flex items-start gap-3 text-xs sm:text-sm text-slate-200">
+            <span class="em-step-badge bg-indigo-600 text-white">2</span>
+            <div>Mở ứng dụng <strong>Cài đặt (Settings)</strong> của iPhone → bấm ngay mục <strong>Đã tải về hồ sơ (Profile Downloaded)</strong> ở đầu trang (hoặc vào <em>Cài đặt chung → Quản lý VPN &amp; Thiết bị</em>).</div>
+          </div>
+          <div class="flex items-start gap-3 text-xs sm:text-sm text-slate-200">
+            <span class="em-step-badge bg-emerald-600 text-white">3</span>
+            <div>Bấm <strong>Cài đặt (Install)</strong> ở góc phải trên → nhập mật khẩu mở khóa máy (nếu có) → bấm <strong>Xong</strong>. Mở ngay icon <strong>EduMark AI</strong> ngoài màn hình chính!</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Cách 2: Safari Chia sẻ -> Thêm vào Màn hình chính -->
+      <div class="em-card p-5 sm:p-6 flex flex-col gap-3.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="em-chip em-chip-soft"><i class="fa-brands fa-safari"></i> Cách 2 · Thêm trực tiếp từ Safari (Không qua Cài đặt)</span>
+        </div>
+        <h3 class="text-sm sm:text-base font-bold text-slate-100">Chia sẻ → Thêm vào Màn hình chính (Safari PWA)</h3>
+        <div class="em-card-soft p-4 flex flex-col gap-2.5 text-xs sm:text-sm text-slate-200">
+          <div class="flex items-start gap-3">
+            <span class="em-step-badge bg-sky-600 text-white">1</span>
+            <span>Đảm bảo bạn đang mở trang này (hoặc trang <code>/app</code>) bằng trình duyệt <strong>Safari</strong> trên iPhone/iPad.</span>
+          </div>
+          <div class="flex items-start gap-3">
+            <span class="em-step-badge bg-sky-600 text-white">2</span>
+            <span>Bấm nút <strong>Chia sẻ</strong> <strong class="em-num px-1.5 py-0.5 rounded bg-slate-900 text-indigo-400">[↑]</strong> ở thanh công cụ dưới đáy màn hình Safari.</span>
+          </div>
+          <div class="flex items-start gap-3">
+            <span class="em-step-badge bg-sky-600 text-white">3</span>
+            <span>Cuộn danh sách xuống dưới, chọn <strong>"Thêm vào Màn hình chính" (Add to Home Screen)</strong> rồi bấm <strong>Thêm (Add)</strong>.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3B. PANEL SAMSUNG / ANDROID -->
+    <section id="install-panel-android" class="hidden flex flex-col gap-4" role="tabpanel">
+      <!-- Cách 1: 1-tap PWA beforeinstallprompt -->
+      <div class="em-card p-5 sm:p-6 flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="em-chip em-chip-green"><i class="fa-solid fa-bolt"></i> Cách 1 · Khuyên dùng cho Samsung &amp; Android</span>
+          <span class="text-[11px] font-semibold text-emerald-400">Không bị Samsung Auto Blocker chặn</span>
+        </div>
+        <div>
+          <h2 class="text-base sm:text-lg font-extrabold text-slate-100">Cài đặt Web App chuẩn 1 chạm (Chrome / Samsung Internet)</h2>
+          <p class="text-xs sm:text-sm text-slate-300 mt-1">
+            Cài đặt thẳng ứng dụng <strong>EduMark AI</strong> vào màn hình chính &amp; ngăn kéo ứng dụng chỉ trong 5 giây — nhẹ, tự cập nhật và <strong>không hiện cảnh báo chặn file lạ</strong> trên máy Samsung đời mới.
+          </p>
+        </div>
+
+        <button type="button" id="btn-pwa-install" onclick="triggerPwaInstall()" class="em-btn em-btn-success !h-12 !text-sm sm:!text-base w-full shadow-lg">
+          <i class="fa-solid fa-mobile-screen"></i>
+          <span>Cài App Ngay (1 chạm - Không bị chặn bảo mật)</span>
+        </button>
+
+        <div id="pwa-install-msg" class="hidden rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold bg-slate-800 text-slate-200 border border-slate-700"></div>
+
+        <div id="pwa-fallback-guide" class="em-card-soft p-3.5 flex items-start gap-3 text-xs sm:text-sm text-slate-200">
+          <i class="fa-solid fa-circle-info text-indigo-400 mt-0.5 shrink-0"></i>
+          <div>
+            <strong>Mẹo nếu hộp thoại tự động chưa bật:</strong> Bấm dấu ba chấm <strong class="em-num px-1.5 py-0.5 rounded bg-slate-900">⋮</strong> ở góc trên bên phải Chrome (hoặc biểu tượng <strong class="em-num px-1.5 py-0.5 rounded bg-slate-900">☰</strong> góc dưới Samsung Internet) → chọn <strong>Cài đặt ứng dụng (Install app)</strong> hoặc <strong>Thêm vào màn hình chính</strong>.
+          </div>
+        </div>
+      </div>
+
+      <!-- Cách 2: Tải trực tiếp EduMarkAI.apk + Hướng dẫn Samsung Auto Blocker -->
+      <div class="em-card p-5 sm:p-6 flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="em-chip em-chip-soft"><i class="fa-brands fa-android text-emerald-400"></i> Cách 2 · Gói cài đặt APK độc lập</span>
+          <span id="apk-source-label" class="text-[11px] font-mono text-slate-400">Android 8.0+</span>
+        </div>
+        <div>
+          <h3 class="text-sm sm:text-base font-bold text-slate-100">Tải trực tiếp bộ cài Android (<code>EduMarkAI.apk</code>)</h3>
+          <p class="text-xs sm:text-sm text-slate-300 mt-1">
+            Dành cho thầy cô muốn cài file <code>.apk</code> truyền thống hoặc chuyển đổi linh hoạt giữa nhiều địa chỉ máy chủ (Cloud Run 24/7 &amp; LAN nội bộ).
+          </p>
+        </div>
+
+        <a id="btn-download-apk" href="/api/v1/app/download/apk" class="em-btn em-btn-primary !h-12 !text-sm sm:!text-base w-full no-underline">
+          <i class="fa-solid fa-download"></i>
+          <span>Tải file EduMarkAI.apk</span>
+          <span id="apk-size-badge" class="em-kbd">Đang kiểm tra...</span>
+        </a>
+
+        <!-- Accordion hướng dẫn Samsung One UI Auto Blocker -->
+        <details id="samsung-autoblocker-accordion" class="em-accordion em-card-soft rounded-xl border border-slate-700 overflow-hidden">
+          <summary class="px-4 py-3.5 flex items-center justify-between gap-3 text-xs sm:text-sm font-bold text-slate-100 select-none">
+            <span class="flex items-center gap-2.5">
+              <i class="fa-solid fa-shield-halved text-amber-400 text-base"></i>
+              <span>Máy Samsung báo "Tự động chặn (Auto Blocker)"? Xem cách mở trong 5 giây</span>
+            </span>
+            <i class="fa-solid fa-chevron-down em-acc-chevron text-slate-400 transition-transform duration-150 shrink-0"></i>
+          </summary>
+          <div class="px-4 pb-4 pt-1 flex flex-col gap-2.5 text-xs sm:text-sm text-slate-200 border-t border-slate-700/70">
+            <p class="text-slate-300 mt-2">
+              Trên điện thoại <strong>Samsung Galaxy (One UI 6.0 trở lên)</strong>, tính năng <strong>Samsung One UI Auto Blocker (Tự động chặn)</strong> mặc định chặn mọi file <code>.apk</code> tải ngoài CH Play. Cách xử lý an toàn trong 5 giây:
+            </p>
+            <div class="flex items-start gap-2.5">
+              <span class="em-step-badge bg-amber-500 text-white">1</span>
+              <span>Mở <strong>Cài đặt (Settings)</strong> trên máy Samsung → chọn <strong>Bảo mật và quyền riêng tư (Security and privacy)</strong>.</span>
+            </div>
+            <div class="flex items-start gap-2.5">
+              <span class="em-step-badge bg-amber-500 text-white">2</span>
+              <span>Nhấn vào mục <strong>Tự động chặn (Auto Blocker)</strong> → gạt công tắc sang <strong>Tắt tạm thời</strong>.</span>
+            </div>
+            <div class="flex items-start gap-2.5">
+              <span class="em-step-badge bg-emerald-600 text-white">3</span>
+              <span>Mở lại file <strong><code>EduMarkAI.apk</code></strong> vừa tải về để bấm <strong>Cài đặt</strong> (nếu Play Protect hỏi xác nhận, chọn <em>Vẫn cài đặt</em>). Cài xong bạn có thể bật lại <em>Tự động chặn</em> bình thường!</span>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- 3C. PANEL MÁY TÍNH / MÃ QR -->
+    <section id="install-panel-qr" class="hidden flex flex-col gap-4" role="tabpanel">
+      <div class="em-card p-5 sm:p-6 flex flex-col items-center text-center gap-4">
+        <span class="em-chip em-chip-blue"><i class="fa-solid fa-qrcode"></i> Quét mã bằng Camera iPhone hoặc Samsung</span>
+        <div>
+          <h2 class="text-base sm:text-lg font-extrabold text-slate-100">Quét mã QR để mở trang cài App trên điện thoại</h2>
+          <p class="text-xs sm:text-sm text-slate-300 mt-1 max-w-xl">
+            Mở ứng dụng <strong>Camera</strong> trên iPhone/iPad hoặc điện thoại Samsung/Android hướng vào mã QR bên dưới — trang sẽ tự nhận diện đúng dòng máy để cài đặt ngay.
+          </p>
+        </div>
+
+        <div id="install-qr-box" class="bg-white p-4 rounded-2xl shadow-md border border-slate-700/40 flex flex-col items-center gap-2">
+          <img id="install-qr-img" src="" alt="QR Cài đặt EduMark AI" width="240" height="240"
+               onerror="handleQrImageError()"
+               class="w-56 h-56 sm:w-60 sm:h-60 object-contain rounded-lg" />
+          <div id="install-qr-fallback" class="hidden w-60 py-8 px-4 rounded-xl bg-slate-900 text-slate-200 text-xs flex flex-col items-center gap-2">
+            <i class="fa-solid fa-link text-2xl text-indigo-400"></i>
+            <strong>Đang ngoại tuyến — Hãy nhập trực tiếp đường dẫn bên dưới vào trình duyệt điện thoại:</strong>
+          </div>
+        </div>
+
+        <div class="w-full max-w-lg flex flex-col gap-2 text-left">
+          <label for="install-url-input" class="em-eyebrow">Đường dẫn cổng cài đặt (<code>/install</code>)</label>
+          <div class="flex flex-col sm:flex-row gap-2">
+            <input id="install-url-input" type="text" readonly value=""
+                   onclick="this.select()"
+                   class="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-mono text-slate-100 focus:outline-none focus:border-indigo-500" />
+            <button type="button" id="btn-copy-install-link" onclick="copyInstallLink('qr')" class="em-btn em-btn-primary shrink-0">
+              <i class="fa-regular fa-copy"></i> <span>Copy link /install</span>
+            </button>
+          </div>
+          <p id="qr-copy-feedback" class="hidden text-xs font-semibold text-emerald-400">
+            <i class="fa-solid fa-check"></i> Đã sao chép đường dẫn <code>/install</code> vào bộ nhớ tạm!
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Khối Kiểm tra Kết nối, IP, Thiết bị & Mã truy cập (#install-access-status) -->
+    <section id="install-access-status" class="em-card p-5 sm:p-6 flex flex-col gap-4">
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex items-center gap-2.5">
+          <div id="access-status-ico" class="em-ico sm em-i-blue">
+            <i class="fa-solid fa-shield-halved"></i>
+          </div>
+          <div>
+            <h2 class="text-sm sm:text-base font-extrabold text-slate-100">Trạng thái Kết nối &amp; Quyền Thiết bị</h2>
+            <p id="access-check-message" class="text-xs text-slate-400">Đang kiểm tra địa chỉ IP và định danh thiết bị...</p>
+          </div>
+        </div>
+        <span id="access-check-badge" class="em-chip em-chip-soft">
+          <span id="access-check-dot" class="em-dot bg-amber-400"></span>
+          <span id="access-check-label">Đang kiểm tra</span>
+        </span>
+      </div>
+
+      <!-- Thông tin IP & Thiết bị -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+        <div class="em-card-soft px-3.5 py-2.5 flex flex-col gap-0.5">
+          <span class="text-slate-400 font-semibold">Địa chỉ IP hiện tại</span>
+          <strong id="access-ip-text" class="em-num text-slate-100 text-sm truncate">--</strong>
+        </div>
+        <div class="em-card-soft px-3.5 py-2.5 flex flex-col gap-0.5">
+          <span class="text-slate-400 font-semibold">Mã thiết bị của máy</span>
+          <strong id="access-did-text" class="em-num text-slate-100 text-sm truncate">--</strong>
+        </div>
+        <div class="em-card-soft px-3.5 py-2.5 flex flex-col gap-0.5">
+          <span class="text-slate-400 font-semibold">Chế độ &amp; Hạn mức</span>
+          <strong id="access-slot-text" class="text-slate-100 text-sm truncate">Đang tải...</strong>
+        </div>
+      </div>
+
+      <!-- Ô nhập Mã truy cập (hiện tự động khi require_access_key / E010 hoặc bấm mở) -->
+      <div id="access-key-toggle-row" class="flex items-center justify-between gap-2">
+        <button type="button" id="btn-toggle-akey" onclick="toggleAccessKeyBox()" class="text-xs font-semibold text-indigo-400 hover:underline flex items-center gap-1.5 bg-transparent border-0 p-0 cursor-pointer">
+          <i class="fa-solid fa-key"></i> <span>Nhập Mã truy cập giáo viên (nếu quản trị viên cấp)</span>
+        </button>
+        <button type="button" onclick="refreshAccessStatus()" class="text-xs font-semibold text-slate-400 hover:text-slate-200 flex items-center gap-1 bg-transparent border-0 p-0 cursor-pointer">
+          <i class="fa-solid fa-rotate-right"></i> <span>Kiểm tra lại</span>
+        </button>
+      </div>
+
+      <div id="access-key-box" class="hidden em-card-soft p-3.5 flex flex-col gap-2.5 border border-slate-700">
+        <label for="install-access-key-input" class="text-xs font-bold text-slate-200">
+          Mã truy cập (Access Key)
+        </label>
+        <div class="flex flex-col sm:flex-row gap-2">
+          <input id="install-access-key-input" type="text" autocomplete="off" autocapitalize="characters"
+                 placeholder="VD: GV-TOAN-01"
+                 class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-mono uppercase text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500" />
+          <button type="button" id="btn-save-access-key" onclick="applyAccessKeyOnInstall()" class="em-btn em-btn-primary shrink-0">
+            <i class="fa-solid fa-check"></i> <span>Kích hoạt Mã</span>
+          </button>
+        </div>
+        <p id="access-key-feedback" class="hidden text-xs font-semibold"></p>
+      </div>
+
+      <!-- CTA Mở App -->
+      <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+        <a id="btn-open-app-now" href="/app" class="em-btn em-btn-primary !h-11 !text-sm flex-1 no-underline">
+          <i class="fa-solid fa-camera-retro"></i>
+          <span>Mở App Chấm Bài Ngay (/app)</span>
+        </a>
+        <a href="/" class="em-btn em-btn-outline !h-11 !text-sm sm:w-auto no-underline">
+          <i class="fa-solid fa-table-columns"></i>
+          <span>Mở Dashboard Máy Tính</span>
+        </a>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="py-5 text-center text-xs text-slate-400">
+    EduMark AI — Chụp &amp; Chấm bài tự luận viết tay chuẩn xác · Cổng cài đặt <code>/install</code>
+  </footer>
+
+  <script>
+    let deferredInstallPrompt = null;
+    let resolvedInstallUrl = window.location.origin + '/install';
+
+    // =========================================================================
+    // 1. THEME SÁNG / TỐI (ĐỒNG BỘ VỚI theme.js)
+    // =========================================================================
+    function syncInstallThemeIcon() {
+      const icon = document.getElementById('install-dark-icon');
+      if (!icon) return;
+      const isDark = window.emIsDark ? window.emIsDark() : document.documentElement.classList.contains('dark');
+      icon.className = isDark ? 'fa-solid fa-sun text-amber-300' : 'fa-solid fa-moon';
+    }
+
+    function toggleInstallTheme() {
+      const curDark = window.emIsDark ? window.emIsDark() : document.documentElement.classList.contains('dark');
+      if (window.emSetTheme) {
+        window.emSetTheme(curDark ? 'light' : 'dark');
+      } else {
+        document.documentElement.classList.toggle('dark', !curDark);
+      }
+      syncInstallThemeIcon();
+    }
+
+    // =========================================================================
+    // 2. NHẬN DIỆN THIẾT BỊ & IN-APP BROWSER (ZALO / MESSENGER / TIKTOK)
+    // =========================================================================
+    function detectInAppBrowser(ua) {
+      const s = ua || '';
+      if (/Zalo/i.test(s)) return 'Zalo';
+      if (/Messenger/i.test(s)) return 'Messenger';
+      if (/FBAN|FBAV/i.test(s)) return 'Facebook / Messenger';
+      if (/TikTok|BytedanceWebview|musical_ly/i.test(s)) return 'TikTok';
+      if (/Instagram/i.test(s)) return 'Instagram';
+      return '';
+    }
+
+    function detectDeviceTab(ua) {
+      const s = ua || '';
+      const isIPadOS = /Macintosh/i.test(s) && navigator.maxTouchPoints && navigator.maxTouchPoints > 1;
+      if (/iPhone|iPad|iPod/i.test(s) || isIPadOS) {
+        return { tab: 'ios', label: /iPad/i.test(s) || isIPadOS ? 'iPad (iPadOS)' : 'iPhone (iOS)' };
+      }
+      if (/Android/i.test(s)) {
+        const isSamsung = /SM-|Samsung|SAMSUNG|SamsungBrowser/i.test(s);
+        return { tab: 'android', label: isSamsung ? 'Samsung Galaxy (Android)' : 'Điện thoại Android' };
+      }
+      return { tab: 'qr', label: 'Máy tính — Quét QR bằng điện thoại' };
+    }
+
+    function selectInstallTab(tab) {
+      const tabs = ['ios', 'android', 'qr'];
+      tabs.forEach((t) => {
+        const btn = document.getElementById('tab-btn-' + t);
+        const panel = document.getElementById('install-panel-' + t);
+        if (btn) btn.classList.toggle('is-on', t === tab);
+        if (panel) panel.classList.toggle('hidden', t !== tab);
+      });
+    }
+
+    // =========================================================================
+    // 3. PWA 1-CHẠM (beforeinstallprompt) & SERVICE WORKER
+    // =========================================================================
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      const msg = document.getElementById('pwa-install-msg');
+      if (msg) {
+        msg.className = 'rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold bg-emerald-900/60 text-emerald-300 border border-emerald-700';
+        msg.textContent = 'Trình duyệt đã sẵn sàng cài đặt 1 chạm! Hãy bấm nút "Cài App Ngay" phía trên.';
+      }
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      const msg = document.getElementById('pwa-install-msg');
+      if (msg) {
+        msg.className = 'rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold bg-emerald-900/60 text-emerald-300 border border-emerald-700';
+        msg.textContent = 'Đã cài đặt EduMark AI thành công lên màn hình chính! Bạn có thể mở App ngay.';
+      }
+    });
+
+    async function triggerPwaInstall() {
+      const msg = document.getElementById('pwa-install-msg');
+      const isStandalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+      if (isStandalone || window.navigator.standalone === true) {
+        if (msg) {
+          msg.className = 'rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold bg-emerald-900/60 text-emerald-300 border border-emerald-700';
+          msg.textContent = 'Ứng dụng EduMark AI đã được cài đặt trên thiết bị này. Đang chuyển vào App...';
+        }
+        window.location.href = '/app';
+        return;
+      }
+
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt();
+        try {
+          const choice = await deferredInstallPrompt.userChoice;
+          if (choice && choice.outcome === 'accepted') {
+            if (msg) {
+              msg.className = 'rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold bg-emerald-900/60 text-emerald-300 border border-emerald-700';
+              msg.textContent = 'Đang thêm biểu tượng EduMark AI vào màn hình chính...';
+            }
+          }
+        } catch (err) {
+          console.warn(err);
+        }
+        deferredInstallPrompt = null;
+        return;
+      }
+
+      if (msg) {
+        msg.className = 'rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold bg-amber-900/60 text-amber-200 border border-amber-700';
+        msg.textContent = 'Trình duyệt hiện tại chưa bật hộp thoại tự động — bạn hãy bấm dấu ⋮ góc phải trên (Chrome) hoặc ☰ (Samsung Internet) rồi chọn "Cài đặt ứng dụng / Thêm vào màn hình chính".';
+      }
+      const guide = document.getElementById('pwa-fallback-guide');
+      if (guide) guide.classList.add('ring-2', 'ring-indigo-500');
+    }
+
+    // =========================================================================
+    // 4. TẢI METADATA CÀI ĐẶT (/api/v1/app/install-info) & MÃ QR
+    // =========================================================================
+    function formatBytesMb(bytes) {
+      const n = Number(bytes || 0);
+      if (!n || n <= 0) return '';
+      return (n / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function updateQrDisplay(url) {
+      resolvedInstallUrl = url || (window.location.origin + '/install');
+      const inp = document.getElementById('install-url-input');
+      if (inp) inp.value = resolvedInstallUrl;
+      const qrImg = document.getElementById('install-qr-img');
+      if (qrImg) {
+        qrImg.classList.remove('hidden');
+        const fb = document.getElementById('install-qr-fallback');
+        if (fb) fb.classList.add('hidden');
+        qrImg.src = 'https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=' + encodeURIComponent(resolvedInstallUrl);
+      }
+    }
+
+    function handleQrImageError() {
+      const qrImg = document.getElementById('install-qr-img');
+      const fb = document.getElementById('install-qr-fallback');
+      if (qrImg) qrImg.classList.add('hidden');
+      if (fb) fb.classList.remove('hidden');
+    }
+
+    async function copyInstallLink(source) {
+      const targetUrl = resolvedInstallUrl || (window.location.origin + '/install');
+      let copied = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(targetUrl);
+          copied = true;
+        }
+      } catch (e) {
+        copied = false;
+      }
+      if (!copied) {
+        const temp = document.createElement('textarea');
+        temp.value = targetUrl;
+        temp.style.position = 'fixed';
+        temp.style.opacity = '0';
+        document.body.appendChild(temp);
+        temp.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        document.body.removeChild(temp);
+      }
+      const fbId = source === 'inapp' ? 'inapp-copy-feedback' : 'qr-copy-feedback';
+      const fb = document.getElementById(fbId);
+      if (fb) {
+        fb.classList.remove('hidden');
+        setTimeout(() => fb.classList.add('hidden'), 3500);
+      }
+    }
+
+    async function loadInstallInfo() {
+      updateQrDisplay(window.location.origin + '/install');
+      try {
+        const res = await fetch('/api/v1/app/install-info', { cache: 'no-store' });
+        if (!res.ok) throw new Error('install-info ' + res.status);
+        const info = await res.json();
+
+        if (info.version) {
+          const vChip = document.getElementById('install-version-chip');
+          if (vChip) vChip.textContent = 'v' + String(info.version).replace(/^v/i, '');
+        }
+        if (info.install_url) {
+          updateQrDisplay(info.install_url);
+        }
+        if (info.ios_profile_url) {
+          const iosBtn = document.getElementById('btn-ios-mobileconfig');
+          if (iosBtn) iosBtn.href = info.ios_profile_url;
+        }
+        if (info.apk_download_url) {
+          const apkBtn = document.getElementById('btn-download-apk');
+          if (apkBtn) apkBtn.href = info.apk_download_url;
+        }
+
+        const sizeBadge = document.getElementById('apk-size-badge');
+        const srcLabel = document.getElementById('apk-source-label');
+        if (info.local_apk_ready && Number(info.local_apk_size_bytes) > 0) {
+          const mb = formatBytesMb(info.local_apk_size_bytes);
+          if (sizeBadge) sizeBadge.textContent = mb;
+          if (srcLabel) srcLabel.textContent = 'Tải trực tiếp từ Server · ' + mb;
+        } else if (info.external_apk_url) {
+          if (sizeBadge) sizeBadge.textContent = 'Bản mới nhất';
+          if (srcLabel) {
+            const extUrl = String(info.external_apk_url);
+            if (extUrl.toLowerCase().includes('github.com')) {
+              srcLabel.textContent = 'GitHub Release (latest-apk)';
+            } else {
+              let hostLabel = 'Nguồn tải dự phòng';
+              try {
+                const host = new URL(info.external_apk_url).hostname;
+                if (host) hostLabel = 'Nguồn tải: ' + host;
+              } catch (e) {
+                hostLabel = 'Nguồn tải dự phòng';
+              }
+              srcLabel.textContent = hostLabel;
+            }
+          }
+        } else {
+          if (sizeBadge) sizeBadge.textContent = 'APK';
+        }
+      } catch (err) {
+        const sizeBadge = document.getElementById('apk-size-badge');
+        if (sizeBadge) sizeBadge.textContent = 'APK trực tiếp';
+      }
+    }
+
+    // =========================================================================
+    // 5. KIỂM TRA TRUY CẬP IP / THIẾT BỊ & KÍCH HOẠT MÃ TRUY CẬP
+    // =========================================================================
+    function localDeviceIdFallback() {
+      if (window.EduMarkAccess && typeof window.EduMarkAccess.getDeviceId === 'function') {
+        return window.EduMarkAccess.getDeviceId();
+      }
+      try {
+        let did = localStorage.getItem('edumark_device_id') || '';
+        if (!/^[A-Za-z0-9._-]{6,80}$/.test(did)) {
+          const arr = new Uint8Array(8);
+          if (window.crypto && window.crypto.getRandomValues) {
+            window.crypto.getRandomValues(arr);
+          } else {
+            for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+          }
+          did = 'dev_' + Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
+          localStorage.setItem('edumark_device_id', did);
+        }
+        document.cookie = 'em_did=' + encodeURIComponent(did) + '; path=/; max-age=31536000; SameSite=Lax';
+        return did;
+      } catch (e) {
+        return 'dev_install_probe';
+      }
+    }
+
+    function localGetAccessKey() {
+      if (window.EduMarkAccess && typeof window.EduMarkAccess.getAccessKey === 'function') {
+        return window.EduMarkAccess.getAccessKey() || '';
+      }
+      try {
+        return (localStorage.getItem('edumark_access_key') || '').trim().toUpperCase();
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function localSetAccessKey(code) {
+      const clean = (code || '').trim().toUpperCase();
+      if (window.EduMarkAccess && typeof window.EduMarkAccess.setAccessKey === 'function') {
+        window.EduMarkAccess.setAccessKey(clean);
+        return clean;
+      }
+      try {
+        if (clean) {
+          localStorage.setItem('edumark_access_key', clean);
+          document.cookie = 'em_akey=' + encodeURIComponent(clean) + '; path=/; max-age=31536000; SameSite=Lax';
+        } else {
+          localStorage.removeItem('edumark_access_key');
+          document.cookie = 'em_akey=; path=/; max-age=0; SameSite=Lax';
+        }
+      } catch (e) {}
+      return clean;
+    }
+
+    function toggleAccessKeyBox(forceOpen) {
+      const box = document.getElementById('access-key-box');
+      if (!box) return;
+      if (typeof forceOpen === 'boolean') {
+        box.classList.toggle('hidden', !forceOpen);
+      } else {
+        box.classList.toggle('hidden');
+      }
+      if (!box.classList.contains('hidden')) {
+        const inp = document.getElementById('install-access-key-input');
+        if (inp && !inp.value) inp.value = localGetAccessKey();
+      }
+    }
+
+    function renderAccessStatus(data) {
+      const badge = document.getElementById('access-check-badge');
+      const dot = document.getElementById('access-check-dot');
+      const label = document.getElementById('access-check-label');
+      const msgEl = document.getElementById('access-check-message');
+      const ico = document.getElementById('access-status-ico');
+      const ipText = document.getElementById('access-ip-text');
+      const didText = document.getElementById('access-did-text');
+      const slotText = document.getElementById('access-slot-text');
+
+      const did = (data && data.device_id) || localDeviceIdFallback();
+      if (ipText) ipText.textContent = (data && data.client_ip) || 'Cục bộ / LAN';
+      if (didText) didText.textContent = did;
+
+      const modeMap = { off: 'IP Mở', blacklist: 'IP Blacklist', whitelist: 'IP Whitelist' };
+      const modeStr = modeMap[(data && data.ip_check_mode) || 'blacklist'] || 'IP Bảo vệ';
+      if (slotText) {
+        if (data && typeof data.max_devices === 'number' && data.max_devices > 0) {
+          slotText.textContent = modeStr + ' · ' + (data.active_devices || 0) + '/' + data.max_devices + ' máy';
+        } else {
+          slotText.textContent = modeStr + ' · Không giới hạn máy';
+        }
+      }
+
+      const allowed = Boolean(data && data.allowed);
+      const errCode = (data && data.error_code) || '';
+
+      if (allowed) {
+        if (badge) badge.className = 'em-chip em-chip-green';
+        if (dot) dot.className = 'em-dot bg-emerald-400';
+        if (label) label.textContent = 'Sẵn sàng truy cập';
+        if (ico) ico.className = 'em-ico sm em-i-green';
+        if (msgEl) msgEl.textContent = (data && data.message) || 'IP và thiết bị hợp lệ — bạn có thể mở App chấm bài ngay.';
+        if (data && data.require_access_key) {
+          toggleAccessKeyBox(true);
+        }
+      } else {
+        const isIpBlocked = errCode === 'E009' || (data && data.ip_allowed === false);
+        if (badge) badge.className = isIpBlocked ? 'em-chip em-chip-magenta' : 'em-chip em-chip-orange';
+        if (dot) dot.className = isIpBlocked ? 'em-dot bg-rose-400' : 'em-dot bg-amber-400';
+        if (label) label.textContent = isIpBlocked ? 'Chặn IP (E009)' : 'Cần xác thực (E010)';
+        if (ico) ico.className = isIpBlocked ? 'em-ico sm em-i-magenta' : 'em-ico sm em-i-orange';
+        if (msgEl) {
+          msgEl.textContent = (data && data.message) || (
+            isIpBlocked
+              ? 'Địa chỉ IP hiện tại đang bị hạn chế truy cập (E009). Hãy liên hệ Quản trị viên để mở khóa IP.'
+              : 'Thiết bị cần Mã truy cập hợp lệ hoặc đã vượt quá số máy tối đa (E010).'
+          );
+        }
+        if (!isIpBlocked || (data && data.require_access_key)) {
+          toggleAccessKeyBox(true);
+        }
+      }
+    }
+
+    async function refreshAccessStatus() {
+      const did = localDeviceIdFallback();
+      const akey = localGetAccessKey();
+      const inp = document.getElementById('install-access-key-input');
+      if (inp && akey && !inp.value) inp.value = akey;
+
+      const headers = { 'X-Device-Id': did };
+      if (akey) headers['X-Access-Key'] = akey;
+
+      try {
+        const res = await fetch('/api/v1/access/check', { method: 'GET', headers: headers, cache: 'no-store' });
+        const raw = await res.json().catch(() => ({}));
+        const payload = raw && raw.detail && typeof raw.detail === 'object' ? raw.detail : raw;
+        if (!res.ok) {
+          renderAccessStatus(Object.assign({ allowed: false }, payload));
+          return payload;
+        }
+        renderAccessStatus(payload);
+        return payload;
+      } catch (err) {
+        const msgEl = document.getElementById('access-check-message');
+        if (msgEl) msgEl.textContent = 'Không kiểm tra được trạng thái tự động — bạn vẫn có thể mở trực tiếp /app.';
+        return null;
+      }
+    }
+
+    async function applyAccessKeyOnInstall() {
+      const inp = document.getElementById('install-access-key-input');
+      const fb = document.getElementById('access-key-feedback');
+      const btn = document.getElementById('btn-save-access-key');
+      const code = localSetAccessKey(inp ? inp.value : '');
+      const did = localDeviceIdFallback();
+
+      if (btn) btn.disabled = true;
+      if (fb) {
+        fb.classList.remove('hidden');
+        fb.className = 'text-xs font-semibold text-slate-300';
+        fb.textContent = 'Đang xác thực Mã truy cập và đăng ký thiết bị...';
+      }
+
+      try {
+        let data = null;
+        if (window.EduMarkAccess && typeof window.EduMarkAccess.registerCurrentDevice === 'function') {
+          data = await window.EduMarkAccess.registerCurrentDevice();
+        } else {
+          const headers = { 'Content-Type': 'application/json', 'X-Device-Id': did };
+          if (code) headers['X-Access-Key'] = code;
+          const res = await fetch('/api/v1/access/register-device', {
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify({
+              device_id: did,
+              device_name: navigator.platform || 'EduMark Client',
+              access_key: code,
+            }),
+          });
+          const raw = await res.json().catch(() => ({}));
+          data = raw && raw.detail && typeof raw.detail === 'object' ? Object.assign({ allowed: false }, raw.detail) : raw;
+        }
+
+        await refreshAccessStatus();
+
+        if (data && data.allowed === false) {
+          if (fb) {
+            fb.className = 'text-xs font-semibold text-rose-400';
+            fb.textContent = data.message || 'Mã truy cập chưa hợp lệ hoặc đã hết lượt thiết bị.';
+          }
+        } else if (fb) {
+          fb.className = 'text-xs font-semibold text-emerald-400';
+          fb.textContent = code
+            ? 'Đã lưu & kích hoạt Mã truy cập ' + code + ' thành công!'
+            : 'Đã cập nhật thông tin thiết bị!';
+        }
+      } catch (err) {
+        await refreshAccessStatus();
+        if (fb) {
+          fb.className = 'text-xs font-semibold text-amber-400';
+          fb.textContent = 'Đã lưu Mã truy cập trên trình duyệt. Hệ thống sẽ áp dụng khi mở /app.';
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    // =========================================================================
+    // 6. KHỞI ĐỘNG TRANG /INSTALL
+    // =========================================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      syncInstallThemeIcon();
+
+      const ua = navigator.userAgent || '';
+      const inApp = detectInAppBrowser(ua);
+      if (inApp) {
+        const banner = document.getElementById('inapp-browser-banner');
+        const nameEl = document.getElementById('inapp-detected-name');
+        if (nameEl) nameEl.textContent = inApp;
+        if (banner) banner.classList.remove('hidden');
+      }
+
+      const detected = detectDeviceTab(ua);
+      const badgeText = document.getElementById('detected-device-text');
+      if (badgeText) badgeText.textContent = detected.label;
+
+      const qp = new URLSearchParams(window.location.search);
+      const forcedTab = qp.get('tab');
+      if (forcedTab === 'ios' || forcedTab === 'android' || forcedTab === 'qr') {
+        selectInstallTab(forcedTab);
+      } else {
+        selectInstallTab(detected.tab);
+      }
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/static/sw.js').catch(() => {});
+      }
+
+      const savedKey = localGetAccessKey();
+      if (savedKey) {
+        const inp = document.getElementById('install-access-key-input');
+        if (inp) inp.value = savedKey;
+      }
+
+      loadInstallInfo();
+      refreshAccessStatus();
+    });
+  </script>
+</body>
+</html>

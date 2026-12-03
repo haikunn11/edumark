@@ -1,4 +1,4 @@
-# EduMark AI — Hệ Thống Chấm Bài Tự Luận Viết Tay Thông Minh (`v0.7.1`)
+# EduMark AI — Hệ Thống Chấm Bài Tự Luận Viết Tay Thông Minh (`v0.9.0`)
 
 > **🎯 Mục tiêu cuối cùng (North Star):** Mở **App** → **Chụp bài làm viết tay của học sinh** → **Nhìn trọn vẹn 100% dữ liệu chữ viết tay** → **Chấm bài chuẩn xác**.
 
@@ -25,12 +25,17 @@ edumark/
 │   │   ├── math_verifier.py         # Kiểm chứng toán học tất định bằng SymPy
 │   │   ├── agent2_grader.py         # Agent 2: Rule-based + OpenAI/Gemini Auto-Rubric + Error Propagation
 │   │   ├── pipeline.py              # Orchestrator đa trang (1..10 ảnh/bài)
-│   │   └── batch.py                 # PDF Split (PyMuPDF), ZIP Extract, Async Batch, Excel VnEdu/SMAS
+│   │   ├── batch.py                 # PDF Split (PyMuPDF), ZIP Extract, Async Batch, Excel VnEdu/SMAS
+│   │   ├── access_control.py        # v0.9 Check IP (Blacklist/Whitelist/CIDR) & Limit Device 2 tầng
+│   │   └── app_distributor.py       # v0.9 Sinh PNG PWA Icons, iOS .mobileconfig WebClip & phân phối APK
 │   ├── api/
-│   │   └── routes.py                # REST API /api/v1/* (CRUD Exams, Quality Check, Multi-Page, Review, Export)
+│   │   ├── routes.py                # REST API /api/v1/* (CRUD Exams, Quality Check, Multi-Page, Review, Export)
+│   │   └── manage_routes.py         # v0.9 REST CRUD Bảo mật, IP Rules, Access Keys, Devices, Submissions & /app/*
 │   └── static/
-│       ├── index.html               # Desktop Split-Screen Dashboard (TailwindCSS + KaTeX)
+│       ├── index.html               # Desktop Split-Screen Dashboard + Trung tâm Quản trị CRUD 5 tab (#crud-manage-modal)
 │       ├── mobile.html              # Mobile PWA App Chụp Bài Trực Tiếp (/app)
+│       ├── install.html             # v0.9 Cổng tải & cài App $0 cho iPhone (.mobileconfig/PWA) & Samsung (PWA/APK)
+│       ├── device-client.js         # v0.9 Định danh thiết bị bền vững & Access Gate tự động
 │       ├── theme.css                # v0.7 Design system "Floating Cards": biến màu Sáng/Tối, token, component
 │       ├── theme.js                 # v0.7 Cấu hình Tailwind qua biến CSS + áp theme (nạp ngay sau Tailwind CDN)
 │       ├── manifest.json            # PWA Manifest
@@ -60,8 +65,9 @@ copy .env.example .env
 python -m uvicorn backend.app.main:app --reload --port 8000
 ```
 Truy cập:
+- **📲 Cổng Tải & Cài App `$0` (iPhone & Samsung):** `http://127.0.0.1:8000/install`
 - **📱 Mobile App Chụp Bài (PWA):** `http://127.0.0.1:8000/app`
-- **🖥️ Desktop Split-Screen Dashboard:** `http://127.0.0.1:8000/`
+- **🖥️ Desktop Split-Screen Dashboard & CRUD Manage:** `http://127.0.0.1:8000/`
 - **📘 Swagger API Docs:** `http://127.0.0.1:8000/docs`
 - **❤️ Health Check:** `http://127.0.0.1:8000/health`
 

@@ -7,10 +7,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="manifest" href="/static/manifest.json" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png" />
   <title>EduMark AI App — Chụp & Chấm Bài Viết Tay</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- v0.7 Floating Cards: PHẢI đứng ngay sau Tailwind CDN -->
   <script src="/static/theme.js"></script>
+  <script src="/static/device-client.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" />
@@ -39,7 +41,9 @@
       </div>
       <p id="provider-pill" class="text-[11px] text-slate-500 truncate mt-0.5">Đang kiểm tra AI...</p>
     </div>
-    <div class="flex items-center gap-2 shrink-0">
+    <div class="flex items-center gap-1.5 shrink-0">
+      <a id="mob-install-btn" href="/install" class="em-btn em-btn-primary em-btn-sm !h-9 !px-2.5 !text-xs" title="Cài App EduMark AI lên iPhone / Samsung ($0)"><i class="fa-solid fa-download"></i><span>Cài App</span></a>
+      <button type="button" onclick="openMobileAccessGateManual()" class="em-iconbtn !w-9 !h-9 !bg-slate-900" title="Mã truy cập &amp; Thiết bị"><i class="fa-solid fa-key"></i></button>
       <button id="mob-server-btn" onclick="openApkServerSettings()" class="hidden em-iconbtn !w-9 !h-9 !bg-slate-900" title="Đổi địa chỉ Server (App Android)"><i class="fa-solid fa-server"></i></button>
       <button onclick="toggleThemeMobile()" class="em-iconbtn !w-9 !h-9 !bg-slate-900" title="Đổi giao diện Sáng / Tối"><i id="mob-dark-icon" class="fa-solid fa-moon"></i></button>
       <a href="/" class="em-iconbtn !w-9 !h-9 !bg-slate-900" title="Mở Desktop"><i class="fa-solid fa-desktop"></i></a>
@@ -596,6 +600,7 @@
           const res = await fetch('/api/v1/submissions/grade-folder-smart-upload', { method: 'POST', body: fd });
           const data = await res.json();
           if (!res.ok) {
+            if (res.status === 403 && data.detail && ['E009', 'E010'].includes(data.detail.error_code)) return;
             const msg = (data.detail && data.detail.message) || data.detail || 'Lỗi chấm xấp bài';
             alert('Không thể chấm bài: ' + msg);
             return;
@@ -612,6 +617,7 @@
           const res = await fetch('/api/v1/submissions/grade-multipage', { method: 'POST', body: fd });
           const data = await res.json();
           if (!res.ok) {
+            if (res.status === 403 && data.detail && ['E009', 'E010'].includes(data.detail.error_code)) return;
             const msg = (data.detail && data.detail.message) || data.detail || 'Lỗi chấm bài';
             alert('Không thể chấm bài: ' + msg);
             return;
@@ -981,6 +987,69 @@
       }
     }
 
+    // v0.9: Mobile Access Gate (E009 / E010)
+    function showMobGateFeedback(ok, text) {
+      const box = document.getElementById('mob-gate-feedback-msg');
+      if (!box) return;
+      box.className = ok
+        ? 'p-2.5 rounded-xl text-xs bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
+        : 'p-2.5 rounded-xl text-xs bg-rose-500/15 border border-rose-500/40 text-rose-300';
+      box.textContent = text;
+      box.classList.remove('hidden');
+    }
+
+    function openMobileAccessGateManual() {
+      if (window.EduMarkAccess) {
+        window.EduMarkAccess.openAccessGateModal({
+          error_code: 'E010',
+          message: 'Xem mã định danh máy điện thoại hoặc nhập Mã truy cập (Access Key) do Quản trị viên cấp.',
+        });
+      }
+    }
+
+    function copyMobileGateDeviceId() {
+      const did = window.EduMarkAccess ? window.EduMarkAccess.getDeviceId() : '';
+      if (did && navigator.clipboard) {
+        navigator.clipboard.writeText(did);
+        showMobGateFeedback(true, `Đã copy Mã thiết bị (${did})!`);
+      }
+    }
+
+    async function activateMobileAccessKey() {
+      const code = (document.getElementById('mob-gate-access-key-input')?.value || '').trim();
+      if (!code) {
+        showMobGateFeedback(false, 'Vui lòng nhập Mã truy cập (Access Key).');
+        return;
+      }
+      if (!window.EduMarkAccess) return;
+      const btn = document.getElementById('mob-gate-activate-btn');
+      if (btn) btn.disabled = true;
+      try {
+        const result = await window.EduMarkAccess.registerCurrentDevice(code);
+        if (result.ok && (!result.data || result.data.allowed !== false)) {
+          showMobGateFeedback(true, 'Đã kích hoạt thiết bị thành công!');
+          setTimeout(() => {
+            window.EduMarkAccess.closeAccessGateModal();
+            initApp();
+          }, 400);
+        } else {
+          const detail = (result.data && result.data.detail) || result.data || {};
+          showMobGateFeedback(false, detail.message || 'Mã truy cập không hợp lệ hoặc đã hết slot thiết bị.');
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function applyMobileAdminTokenFromGate() {
+      const tok = (document.getElementById('mob-gate-admin-token-input')?.value || '').trim();
+      if (window.EduMarkAccess) {
+        window.EduMarkAccess.setAdminToken(tok);
+        window.EduMarkAccess.closeAccessGateModal();
+      }
+      initApp();
+    }
+
     // v0.7: Sáng/Tối dùng chung hợp đồng localStorage['theme'] với Desktop (static/theme.js)
     function toggleThemeMobile() {
       const isDark = window.emSetTheme(window.emIsDark() ? 'light' : 'dark');
@@ -994,5 +1063,63 @@
 
     initApp();
   </script>
+
+  <!-- Mobile Access Gate Modal (E009 IP Block / E010 Device Limit & Access Key) -->
+  <div id="mob-access-gate-modal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-3">
+    <div class="em-card border border-slate-700 max-w-md w-full p-5 flex flex-col gap-3.5">
+      <div class="flex items-start justify-between gap-2">
+        <div class="flex items-center gap-2.5">
+          <span class="em-ico sm em-i-magenta"><i class="fa-solid fa-shield-halved"></i></span>
+          <div>
+            <span id="mob-gate-error-code" class="em-chip em-chip-magenta !h-5 !px-2 !text-[10px] font-mono">E010 · Giới hạn thiết bị</span>
+            <h3 class="text-sm font-bold text-slate-100 mt-0.5">Xác thực Thiết bị &amp; Mã truy cập</h3>
+          </div>
+        </div>
+        <button type="button" onclick="window.EduMarkAccess && window.EduMarkAccess.closeAccessGateModal()" class="text-slate-400 hover:text-slate-100 p-1"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <p id="mob-gate-error-message" class="text-xs text-slate-200 leading-relaxed bg-slate-800 border border-slate-700 rounded-xl p-3">
+        Thiết bị hiện tại cần nhập Mã truy cập hoặc chờ Quản trị viên mở slot.
+      </p>
+
+      <div class="grid grid-cols-2 gap-2 text-[11px] bg-slate-900/70 border border-slate-700 rounded-xl p-2.5">
+        <div>
+          <span class="text-[10px] uppercase font-bold text-slate-400 block">IP mạng hiện tại</span>
+          <strong id="mob-gate-client-ip" class="font-mono text-sky-300">—</strong>
+        </div>
+        <div>
+          <span class="text-[10px] uppercase font-bold text-slate-400 block"><span id="mob-gate-device-name">Điện thoại</span></span>
+          <div class="flex items-center gap-1">
+            <strong id="mob-gate-device-id" class="font-mono text-amber-300 truncate">dev_...</strong>
+            <button type="button" onclick="copyMobileGateDeviceId()" class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300 shrink-0"><i class="fa-regular fa-copy"></i></button>
+          </div>
+        </div>
+        <div id="mob-gate-slot-pill" class="hidden col-span-2 text-[11px] font-mono text-rose-300 pt-1 border-t border-slate-800"></div>
+      </div>
+
+      <div id="mob-gate-feedback-msg" class="hidden"></div>
+
+      <div class="flex flex-col gap-1.5">
+        <label class="text-xs font-bold text-slate-200">Mã truy cập (`Access Key`):</label>
+        <div class="flex gap-2">
+          <input id="mob-gate-access-key-input" type="text" placeholder="VD: GV-TOAN-01" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono uppercase text-slate-100 focus:outline-none focus:border-indigo-500" />
+          <button type="button" id="mob-gate-activate-btn" onclick="activateMobileAccessKey()" class="em-btn em-btn-primary em-btn-sm !h-[38px]">
+            <i class="fa-solid fa-check"></i><span>Kích hoạt</span>
+          </button>
+        </div>
+      </div>
+
+      <details class="border-t border-slate-700 pt-2.5 text-xs">
+        <summary class="cursor-pointer font-semibold text-slate-400">
+          <i class="fa-solid fa-user-shield text-amber-400 mr-1"></i>Mở khóa bằng Admin Token (Quản trị viên)
+        </summary>
+        <div class="mt-2 flex gap-2">
+          <input id="mob-gate-admin-token-input" type="password" placeholder="Nhập X-Admin-Token" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-100" />
+          <button type="button" onclick="applyMobileAdminTokenFromGate()" class="px-3 py-2 rounded-xl bg-amber-600 text-white font-bold shrink-0">Lưu</button>
+        </div>
+        <a href="/" class="inline-block mt-2 text-[11px] text-indigo-400 font-semibold">→ Mở giao diện Desktop để vào Trung tâm Quản trị CRUD</a>
+      </details>
+    </div>
+  </div>
 </body>
 </html>
