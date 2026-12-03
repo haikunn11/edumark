@@ -90,33 +90,41 @@ async def access_guard_middleware(request: Request, call_next):
             request=request,
             register_if_allowed=True,
             log_audit=False,
+            strict_unknown_key=False,
             db=db,
         )
         if not decision["allowed"]:
-            if decision.get("error_code") == "E009":
-                audit_action = "ip_blocked"
-            elif decision.get("device_status") in ("blocked", "pending"):
-                audit_action = "device_blocked"
-            elif not decision.get("access_key_valid", True):
-                audit_action = "key_invalid"
-            else:
-                audit_action = "device_limit"
+            status_code = int(decision.get("http_status") or 403)
+            if status_code != 429:
+                if decision.get("error_code") == "E009":
+                    audit_action = "ip_blocked"
+                elif decision.get("device_status") in ("blocked", "pending"):
+                    audit_action = "device_blocked"
+                elif not decision.get("access_key_valid", True):
+                    audit_action = "key_invalid"
+                else:
+                    audit_action = "device_limit"
 
-            raw_key = (
-                request.headers.get("x-access-key")
-                or (unquote(request.cookies.get("em_akey") or "") if hasattr(request, "cookies") else "")
-                or ""
-            ).strip().upper()
-            db.log_access_audit(
-                client_ip=decision["client_ip"],
-                path=path,
-                action=audit_action,
-                reason=decision["message"],
-                device_id=decision["device_id"],
-                access_key_code=raw_key,
-            )
+                raw_key = (
+                    request.headers.get("x-access-key")
+                    or (unquote(request.cookies.get("em_akey") or "") if hasattr(request, "cookies") else "")
+                    or (
+                        (request.query_params.get("akey") or request.query_params.get("key") or "")
+                        if request.method.upper() == "GET"
+                        else ""
+                    )
+                    or ""
+                ).strip().upper()
+                db.log_access_audit(
+                    client_ip=decision["client_ip"],
+                    path=path,
+                    action=audit_action,
+                    reason=decision["message"],
+                    device_id=decision["device_id"],
+                    access_key_code=raw_key,
+                )
             return JSONResponse(
-                status_code=int(decision.get("http_status") or 403),
+                status_code=status_code,
                 content={"detail": decision},
             )
     return await call_next(request)
@@ -150,6 +158,24 @@ def serve_pwa_icon_fallback(size: int) -> FileResponse:
 
 # Cấu hình Static Files cho Giao diện Web & Mobile PWA
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+@app.get("/sw.js")
+def serve_root_service_worker() -> FileResponse:
+    sw_file = os.path.join(static_dir, "sw.js")
+    if not os.path.isfile(sw_file):
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "E002", "message": "Không tìm thấy Service Worker (sw.js)."},
+        )
+    return FileResponse(
+        sw_file,
+        media_type="application/javascript",
+        headers={
+            "Service-Worker-Allowed": "/",
+            "Cache-Control": "no-cache",
+        },
+    )
 
 
 @app.get("/health")

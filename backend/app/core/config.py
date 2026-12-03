@@ -22,6 +22,13 @@ class Settings(BaseSettings):
         "PUBLIC_APK_DOWNLOAD_URL",
         "https://github.com/haikunn11/edumark/releases/download/latest-apk/EduMarkAI.apk",
     )
+    DEFAULT_IP_CHECK_MODE: str = os.getenv("DEFAULT_IP_CHECK_MODE", "")
+    DEFAULT_IP_WHITELIST: str = os.getenv("DEFAULT_IP_WHITELIST", "")
+    DEFAULT_IP_BLACKLIST: str = os.getenv("DEFAULT_IP_BLACKLIST", "")
+    DEFAULT_DEVICE_LIMIT_ENABLED: str = os.getenv("DEFAULT_DEVICE_LIMIT_ENABLED", "")
+    DEFAULT_GLOBAL_MAX_DEVICES: str = os.getenv("DEFAULT_GLOBAL_MAX_DEVICES", "")
+    DEFAULT_REQUIRE_ACCESS_KEY: str = os.getenv("DEFAULT_REQUIRE_ACCESS_KEY", "")
+    DEFAULT_ACCESS_KEYS: str = os.getenv("DEFAULT_ACCESS_KEYS", "")
 
     # AI Model & Provider Auth Settings
     AI_PROVIDER: str = os.getenv("AI_PROVIDER", "openai")  # "openai" hoặc "gemini"

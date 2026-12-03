@@ -3,6 +3,7 @@
   "short_name": "EduMark AI",
   "description": "Chụp trực tiếp bài làm viết tay của học sinh, đọc trọn vẹn chữ viết tay và chấm bài chuẩn xác theo Barem.",
   "start_url": "/app",
+  "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#DCE4EC",

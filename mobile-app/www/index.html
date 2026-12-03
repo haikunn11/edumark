@@ -362,7 +362,7 @@
       const did = getOrCreateDeviceId();
       const akey = normalizeAccessKey(accessKeyValue);
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 6500);
+      const t = setTimeout(() => ctrl.abort(), 15000);
 
       const headers = {
         'X-Device-Id': did,

@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="same-origin">
   <meta name="theme-color" content="#DCE4EC">
   <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
   <title>EduMark AI - Split-Screen Dashboard Chấm Bài Tự Động</title>
@@ -2816,21 +2817,50 @@
 
     async function openMobileQrModal() {
       document.getElementById('mobile-qr-modal').classList.remove('hidden');
+      const fallbackInstallUrl = window.location.origin + '/install';
+      const directAppUrl = window.location.origin + '/app';
+      const isPublicHttps = window.location.protocol === 'https:' && !['localhost', '127.0.0.1'].includes(window.location.hostname);
+
+      if (isPublicHttps) {
+        document.getElementById('mob-qr-https').value = fallbackInstallUrl;
+        document.getElementById('mob-qr-http').textContent = directAppUrl;
+        document.getElementById('mob-qr-cert-badge').textContent =
+          '🟢 HTTPS Cloud Public đã sẵn sàng — Quét mã QR để cài App hoặc mở thẳng /app bằng 4G/Wi-Fi bất kỳ!';
+        document.getElementById('mob-qr-img').src =
+          `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(fallbackInstallUrl)}`;
+        return;
+      }
+
       try {
         const res = await fetch('/api/v1/system/mobile-access');
+        if (!res.ok) {
+          document.getElementById('mob-qr-https').value = fallbackInstallUrl;
+          document.getElementById('mob-qr-http').textContent = directAppUrl;
+          document.getElementById('mob-qr-cert-badge').textContent =
+            '🟢 Quét QR hoặc copy link cổng cài đặt /install bên dưới để mở trên điện thoại';
+          document.getElementById('mob-qr-img').src =
+            `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(fallbackInstallUrl)}`;
+          return;
+        }
         const info = await res.json();
-        const httpsUrl = info.public_https_url || info.https_url || 'https://localhost:8443/app';
-        const httpUrl = info.http_url || 'http://localhost:8000/app';
+        const httpsUrl = info.public_https_url || info.https_url || fallbackInstallUrl;
+        const httpUrl = info.http_url || directAppUrl;
         document.getElementById('mob-qr-https').value = httpsUrl;
         document.getElementById('mob-qr-http').textContent = httpUrl;
         document.getElementById('mob-qr-cert-badge').textContent = info.tunnel_active
           ? '🟢 Tailscale Public HTTPS Tunnel đã bật — vào thẳng bằng 4G/Wi-Fi bất kỳ (không cần cảnh báo SSL)!'
           : info.cert_ready
           ? '🟢 HTTPS Camera LAN đã sẵn sàng (:8443)'
-          : '🟡 Chưa khởi chạy cổng :8443 (chạy scripts/start_https_mobile.py)';
+          : '🟡 Chưa khởi chạy cổng :8443 (chạy scripts/start_https_mobile.py hoặc mở /install)';
         document.getElementById('mob-qr-img').src = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(httpsUrl)}`;
       } catch (e) {
         console.warn(e);
+        document.getElementById('mob-qr-https').value = fallbackInstallUrl;
+        document.getElementById('mob-qr-http').textContent = directAppUrl;
+        document.getElementById('mob-qr-cert-badge').textContent =
+          '🟢 Quét QR hoặc mở đường dẫn /install bên dưới trên điện thoại';
+        document.getElementById('mob-qr-img').src =
+          `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(fallbackInstallUrl)}`;
       }
     }
     function closeMobileQrModal() {
@@ -3646,6 +3676,25 @@
       }
     }
 
+    function copyCrudAccessKeyInstallLink(idx) {
+      const k = crudState.accessKeys[idx];
+      if (!k || !k.code) return;
+      const link = window.location.origin + '/install?key=' + encodeURIComponent(k.code);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link).catch(() => {});
+      } else {
+        const temp = document.createElement('textarea');
+        temp.value = link;
+        temp.style.position = 'fixed';
+        temp.style.opacity = '0';
+        document.body.appendChild(temp);
+        temp.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        document.body.removeChild(temp);
+      }
+      showCrudFeedback('ok', `Đã copy Link cài kèm mã "${k.code}" (${link}) — gửi thẳng qua Zalo cho giáo viên!`);
+    }
+
     async function toggleCrudAccessKeyActive(idx) {
       const k = crudState.accessKeys[idx];
       if (!k) return;
@@ -3739,6 +3788,7 @@
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="font-mono font-extrabold text-sm text-indigo-400">${escapeHtml(k.code)}</span>
                 <button type="button" onclick="copyCrudAccessKeyCode(${idx})" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300" title="Copy mã"><i class="fa-regular fa-copy"></i> Copy</button>
+                <button type="button" onclick="copyCrudAccessKeyInstallLink(${idx})" class="px-2 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-[10px] font-semibold text-white" title="Copy link /install kèm sẵn Mã truy cập để gửi qua Zalo"><i class="fa-solid fa-link"></i> Link cài</button>
                 <strong class="text-slate-100">${escapeHtml(k.owner_name)}</strong>
                 <span class="em-chip !h-5 !px-2 !text-[10px] ${full ? 'em-chip-orange' : 'em-chip-cyan'}">${used} / ${max} máy</span>
                 ${k.allowed_cidr ? `<span class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-800 text-sky-300">IP: ${escapeHtml(k.allowed_cidr)}</span>` : ''}
@@ -4472,7 +4522,7 @@
           <input id="mob-qr-https" type="text" readonly class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-emerald-300" />
           <button onclick="copyMobileUrl()" class="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold">Copy</button>
         </div>
-        <p class="text-[10px] text-slate-400">Dự phòng HTTP (dùng nút "Chụp bài ngay" mở Camera máy): <span id="mob-qr-http" class="font-mono text-sky-300"></span></p>
+        <p class="text-[10px] text-slate-400">Link mở trực tiếp App (<a href="/app" target="_blank" rel="noopener" class="underline text-emerald-300 font-semibold">/app</a>) / Dự phòng: <span id="mob-qr-http" class="font-mono text-sky-300"></span></p>
         <p class="text-[10px] text-amber-300/90 bg-amber-950/40 border border-amber-800/50 rounded-lg p-2">
           Lưu ý lần đầu mở link HTTPS nội bộ trên iPhone/Android: bấm <strong>Chi tiết / Nâng cao → Tiếp tục truy cập</strong> để cấp quyền Camera sau.
         </p>
@@ -4662,6 +4712,9 @@
                   <option value="blacklist" selected>🛡️ Chặn theo Danh sách đen (Blacklist — Mặc định)</option>
                   <option value="whitelist">🔒 Chỉ cho phép Danh sách trắng (Whitelist — Nghiêm ngặt)</option>
                 </select>
+                <p class="text-[11px] text-amber-300/90 mt-1.5 leading-relaxed">
+                  Mẹo: Chỉ bật Whitelist IP cho mạng Wi-Fi cố định; nếu giáo viên dùng 4G hoặc iPhone iCloud Private Relay, hãy để Blacklist + bật Giới hạn Thiết bị / Mã truy cập.
+                </p>
               </div>
 
               <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">

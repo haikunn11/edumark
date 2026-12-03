@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 import uuid
 import zipfile
 from fastapi import APIRouter, Body, File, Header, HTTPException, Query, Request, UploadFile
@@ -162,13 +162,17 @@ def check_access_status(
     request: Request,
     register: bool = Query(default=False),
 ) -> dict:
-    """Kiểm tra trạng thái IP + Thiết bị hiện tại (trả 200 kèm đầy đủ 15 trường cho UI)."""
-    return evaluate_access(
+    """Kiểm tra trạng thái IP + Thiết bị hiện tại (trả 200 kèm đầy đủ 15 trường cho UI, hoặc 429 khi bị rate-limit)."""
+    decision = evaluate_access(
         request=request,
         register_if_allowed=register,
         log_audit=False,
+        strict_unknown_key=False,
         db=db,
     )
+    if int(decision.get("http_status") or 200) == 429:
+        raise HTTPException(status_code=429, detail=decision)
+    return decision
 
 
 @manage_router.post("/access/register-device")
@@ -185,6 +189,7 @@ def register_client_device(
         register_if_allowed=True,
         request=request,
         log_audit=True,
+        strict_unknown_key=bool((req.access_key or "").strip()),
         db=db,
     )
     if not decision["allowed"]:
@@ -200,14 +205,27 @@ def get_app_install_info(request: Request) -> dict:
 
 
 @manage_router.get("/app/ios-profile.mobileconfig")
-def download_ios_mobileconfig(request: Request) -> Response:
+def download_ios_mobileconfig(
+    request: Request,
+    did: str = Query(default=""),
+    akey: str = Query(default=""),
+) -> Response:
     """Tải hồ sơ cấu hình Apple WebClip (.mobileconfig) cài App 1-chạm lên iPhone/iPad."""
     origin = _resolve_public_origin(request)
-    xml_bytes = generate_ios_mobileconfig(origin)
+    eff_did = (did or "").strip() or unquote(request.cookies.get("em_did") or "")
+    eff_akey = (akey or "").strip() or unquote(request.cookies.get("em_akey") or "")
+    xml_bytes = generate_ios_mobileconfig(
+        origin,
+        device_id=eff_did,
+        access_key=eff_akey,
+    )
     return Response(
         content=xml_bytes,
         media_type="application/x-apple-aspen-config",
-        headers={"Content-Disposition": 'attachment; filename="EduMarkAI-iOS.mobileconfig"'},
+        headers={
+            "Content-Disposition": 'inline; filename="EduMarkAI-iOS.mobileconfig"',
+            "Cache-Control": "no-store, private",
+        },
     )
 
 

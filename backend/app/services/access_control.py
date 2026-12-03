@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime, timezone
 import hashlib
 import hmac
 import ipaddress
 import re
+import threading
+import time
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
@@ -15,6 +18,75 @@ if TYPE_CHECKING:
     from fastapi import Request
 
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{6,80}$")
+_SCOPED_DOWNLOAD_PATH_TOKENS: tuple[str, ...] = (
+    "/exports/",
+    "/export-excel",
+    "/export-zip",
+    "/export-sorted-folder",
+    "/gradebooks/",
+    "/pages/",
+)
+_RATE_LIMIT_WINDOW_SECONDS = 60.0
+_RATE_LIMIT_MAX_FAILURES = 15
+_RATE_LIMIT_MESSAGE = "Quá nhiều lần thử mã không hợp lệ. Vui lòng thử lại sau 60 giây."
+_RATE_LIMIT_LOCK = threading.Lock()
+_AUTH_FAILURES: dict[str, deque[float]] = {}
+_RATE_LIMIT_LOGGED_IPS: set[str] = set()
+
+
+def clear_auth_rate_limits() -> None:
+    """Xóa bộ nhớ sliding-window rate-limit (phục vụ pytest isolation & reset)."""
+    with _RATE_LIMIT_LOCK:
+        _AUTH_FAILURES.clear()
+        _RATE_LIMIT_LOGGED_IPS.clear()
+
+
+def _check_rate_limited(client_ip: str, now_mono: float | None = None) -> tuple[bool, bool]:
+    now_ts = time.monotonic() if now_mono is None else now_mono
+    cutoff = now_ts - _RATE_LIMIT_WINDOW_SECONDS
+    with _RATE_LIMIT_LOCK:
+        dq = _AUTH_FAILURES.get(client_ip)
+        if not dq:
+            _RATE_LIMIT_LOGGED_IPS.discard(client_ip)
+            return False, False
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        if not dq:
+            _AUTH_FAILURES.pop(client_ip, None)
+            _RATE_LIMIT_LOGGED_IPS.discard(client_ip)
+            return False, False
+        if len(dq) < _RATE_LIMIT_MAX_FAILURES:
+            _RATE_LIMIT_LOGGED_IPS.discard(client_ip)
+            return False, False
+        should_log = client_ip not in _RATE_LIMIT_LOGGED_IPS
+        if should_log:
+            _RATE_LIMIT_LOGGED_IPS.add(client_ip)
+        return True, should_log
+
+
+def _record_auth_failure(client_ip: str, now_mono: float | None = None) -> tuple[bool, bool]:
+    now_ts = time.monotonic() if now_mono is None else now_mono
+    cutoff = now_ts - _RATE_LIMIT_WINDOW_SECONDS
+    with _RATE_LIMIT_LOCK:
+        if len(_AUTH_FAILURES) > 4096 and client_ip not in _AUTH_FAILURES:
+            stale_ips = [ip for ip, q in _AUTH_FAILURES.items() if not q or q[-1] <= cutoff]
+            for ip in stale_ips:
+                _AUTH_FAILURES.pop(ip, None)
+                _RATE_LIMIT_LOGGED_IPS.discard(ip)
+        dq = _AUTH_FAILURES.get(client_ip)
+        if dq is None:
+            dq = deque()
+            _AUTH_FAILURES[client_ip] = dq
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        dq.append(now_ts)
+        if len(dq) >= _RATE_LIMIT_MAX_FAILURES:
+            should_log = client_ip not in _RATE_LIMIT_LOGGED_IPS
+            if should_log:
+                _RATE_LIMIT_LOGGED_IPS.add(client_ip)
+            return True, should_log
+        _RATE_LIMIT_LOGGED_IPS.discard(client_ip)
+        return False, False
 
 
 def _try_parse_ip(raw_ip: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -208,12 +280,14 @@ def derive_device_id(
 
 
 def is_valid_admin_token(token_or_request: str | Request | None) -> bool:
-    """Kiểm tra X-Admin-Token khớp settings.ADMIN_API_TOKEN (chỉ True khi ADMIN_API_TOKEN không rỗng)."""
+    """Kiểm tra X-Admin-Token (hoặc cookie em_adm khi thiếu header) khớp settings.ADMIN_API_TOKEN."""
     expected = (settings.ADMIN_API_TOKEN or "").strip()
     if not expected:
         return False
     if token_or_request is not None and hasattr(token_or_request, "headers"):
         provided = (token_or_request.headers.get("x-admin-token") or "").strip()
+        if not provided and hasattr(token_or_request, "cookies"):
+            provided = unquote(token_or_request.cookies.get("em_adm") or "").strip()
     else:
         provided = str(token_or_request or "").strip()
     if not provided:
@@ -313,10 +387,11 @@ def evaluate_access(
     path: str = "",
     log_audit: bool = False,
     from_proxy_header: bool = False,
+    strict_unknown_key: bool = False,
     db: EduMarkDatabase | None = None,
 ) -> dict:
     """
-    Xét duyệt truy cập tất định theo SPEC-P01 §3 (Admin Bypass -> Check IP -> Access Key & Device Limit).
+    Xét duyệt truy cập tất định theo SPEC-P01 §3 (Admin Bypass -> Rate-Limit -> Check IP -> Access Key & Device Limit).
     Trả về đầy đủ 15 trường chuẩn theo 01-CONTRACTS.md §4.1.
     """
     store = db or _default_db
@@ -328,7 +403,10 @@ def evaluate_access(
     require_access_key = bool(sec.get("require_access_key", False))
     require_device_approval = bool(sec.get("require_device_approval", False))
 
+    raw_admin_tok = ""
     if request is not None:
+        if not path and hasattr(request, "url"):
+            path = request.url.path
         if not client_ip:
             client_ip, from_proxy_header = _extract_client_ip_with_source(request)
         if not user_agent:
@@ -343,13 +421,42 @@ def evaluate_access(
             cookie_access_key = unquote(request.cookies.get("em_akey") or "")
         if not access_key_code:
             access_key_code = request.headers.get("x-access-key") or ""
+
+        req_method = str(getattr(request, "method", "") or "").upper()
+        if (
+            req_method == "GET"
+            and path
+            and any(tok in path for tok in _SCOPED_DOWNLOAD_PATH_TOKENS)
+            and hasattr(request, "query_params")
+        ):
+            if not sanitize_device_id(device_id) and not sanitize_device_id(cookie_device_id):
+                q_did = (request.query_params.get("did") or "").strip()
+                if q_did:
+                    device_id = q_did
+            if not (access_key_code or "").strip() and not (cookie_access_key or "").strip():
+                q_akey = (
+                    request.query_params.get("akey")
+                    or request.query_params.get("key")
+                    or ""
+                ).strip()
+                if q_akey:
+                    access_key_code = q_akey
+
+        if admin_token is not None:
+            raw_admin_tok = str(admin_token or "").strip()
+        else:
+            hdr_adm = (request.headers.get("x-admin-token") or "").strip()
+            if hdr_adm:
+                raw_admin_tok = hdr_adm
+            elif hasattr(request, "cookies"):
+                raw_admin_tok = unquote(request.cookies.get("em_adm") or "").strip()
+
         if not is_admin_bypass:
-            tok = admin_token if admin_token is not None else request.headers.get("x-admin-token")
-            is_admin_bypass = is_valid_admin_token(tok)
-        if not path and hasattr(request, "url"):
-            path = request.url.path
-    elif admin_token is not None and not is_admin_bypass:
-        is_admin_bypass = is_valid_admin_token(admin_token)
+            is_admin_bypass = is_valid_admin_token(admin_token if admin_token is not None else request)
+    elif admin_token is not None:
+        raw_admin_tok = str(admin_token or "").strip()
+        if not is_admin_bypass:
+            is_admin_bypass = is_valid_admin_token(admin_token)
 
     norm_ip = _normalize_ip_token(client_ip or "127.0.0.1")
     norm_key_code = (access_key_code or cookie_access_key or "").strip().upper()
@@ -379,6 +486,48 @@ def evaluate_access(
             )
         return result
 
+    def _rate_limited_response(should_log_once: bool) -> dict:
+        rl_decision = _build_decision(
+            allowed=False,
+            ip_allowed=True,
+            device_allowed=False,
+            client_ip=norm_ip,
+            ip_check_mode=ip_check_mode,
+            device_id=norm_device_id,
+            device_status="unregistered",
+            active_devices=global_active,
+            max_devices=global_max_devices,
+            device_limit_enabled=device_limit_enabled,
+            require_access_key=require_access_key,
+            access_key_valid=False,
+            error_code="E010",
+            message=_RATE_LIMIT_MESSAGE,
+            http_status=429,
+        )
+        if should_log_once:
+            store.log_access_audit(
+                client_ip=norm_ip,
+                path=path or "/",
+                action="rate_limited",
+                reason=_RATE_LIMIT_MESSAGE,
+                device_id=norm_device_id,
+                access_key_code=norm_key_code,
+            )
+        return rl_decision
+
+    auth_failure_recorded = False
+
+    def _note_auth_failure_and_check_limit() -> dict | None:
+        nonlocal auth_failure_recorded
+        if auth_failure_recorded:
+            is_lim, should_log = _check_rate_limited(norm_ip)
+        else:
+            auth_failure_recorded = True
+            is_lim, should_log = _record_auth_failure(norm_ip)
+        if is_lim:
+            return _rate_limited_response(should_log)
+        return None
+
     # 1. Admin Bypass (Bất biến B2)
     if is_admin_bypass:
         return _finish(
@@ -401,6 +550,16 @@ def evaluate_access(
             ),
             "allowed",
         )
+
+    # 1b. Sliding-Window Rate Limit chống Brute-Force (15 lần sai / 60s theo client_ip)
+    already_limited, should_log_rl = _check_rate_limited(norm_ip)
+    if already_limited:
+        return _rate_limited_response(should_log_rl)
+
+    if raw_admin_tok and not is_admin_bypass:
+        rl_hit = _note_auth_failure_and_check_limit()
+        if rl_hit is not None:
+            return rl_hit
 
     # 2. Bước A — Check IP (ip_check_mode)
     if ip_check_mode != "off":
@@ -495,7 +654,138 @@ def evaluate_access(
                     )
 
     # 3. Bước B — Kiểm Tra Mã Truy Cập & Giới Hạn Thiết Bị
-    if not device_limit_enabled and not require_access_key and not norm_key_code:
+    key_row: dict | None = None
+    key_valid = not require_access_key
+
+    if require_access_key:
+        if not norm_key_code:
+            return _finish(
+                _build_decision(
+                    allowed=False,
+                    ip_allowed=True,
+                    device_allowed=False,
+                    client_ip=norm_ip,
+                    ip_check_mode=ip_check_mode,
+                    device_id=norm_device_id,
+                    device_status="unregistered",
+                    active_devices=global_active,
+                    max_devices=global_max_devices,
+                    device_limit_enabled=device_limit_enabled,
+                    require_access_key=require_access_key,
+                    access_key_valid=False,
+                    error_code="E010",
+                    message="Hệ thống yêu cầu nhập Mã truy cập (Access Key) để sử dụng.",
+                    http_status=403,
+                ),
+                "key_invalid",
+            )
+
+        key_row = store.get_access_key_by_code(norm_key_code)
+        if not key_row or not key_row.get("is_active") or _is_expired(str(key_row.get("expires_at") or "")):
+            rl_hit = _note_auth_failure_and_check_limit()
+            if rl_hit is not None:
+                return rl_hit
+            return _finish(
+                _build_decision(
+                    allowed=False,
+                    ip_allowed=True,
+                    device_allowed=False,
+                    client_ip=norm_ip,
+                    ip_check_mode=ip_check_mode,
+                    device_id=norm_device_id,
+                    device_status="unregistered",
+                    active_devices=global_active,
+                    max_devices=global_max_devices,
+                    device_limit_enabled=device_limit_enabled,
+                    require_access_key=require_access_key,
+                    access_key_valid=False,
+                    error_code="E010",
+                    message="Mã truy cập không tồn tại, đã bị khóa hoặc đã hết hạn.",
+                    http_status=403,
+                ),
+                "key_invalid",
+            )
+        key_valid = True
+    elif norm_key_code:
+        key_row = store.get_access_key_by_code(norm_key_code)
+        if key_row is not None:
+            if not key_row.get("is_active") or _is_expired(str(key_row.get("expires_at") or "")):
+                rl_hit = _note_auth_failure_and_check_limit()
+                if rl_hit is not None:
+                    return rl_hit
+                return _finish(
+                    _build_decision(
+                        allowed=False,
+                        ip_allowed=True,
+                        device_allowed=False,
+                        client_ip=norm_ip,
+                        ip_check_mode=ip_check_mode,
+                        device_id=norm_device_id,
+                        device_status="unregistered",
+                        active_devices=global_active,
+                        max_devices=global_max_devices,
+                        device_limit_enabled=device_limit_enabled,
+                        require_access_key=require_access_key,
+                        access_key_valid=False,
+                        error_code="E010",
+                        message="Mã truy cập không tồn tại, đã bị khóa hoặc đã hết hạn.",
+                        http_status=403,
+                    ),
+                    "key_invalid",
+                )
+            key_valid = True
+        else:
+            rl_hit = _note_auth_failure_and_check_limit()
+            if rl_hit is not None:
+                return rl_hit
+            if strict_unknown_key:
+                return _finish(
+                    _build_decision(
+                        allowed=False,
+                        ip_allowed=True,
+                        device_allowed=False,
+                        client_ip=norm_ip,
+                        ip_check_mode=ip_check_mode,
+                        device_id=norm_device_id,
+                        device_status="unregistered",
+                        active_devices=global_active,
+                        max_devices=global_max_devices,
+                        device_limit_enabled=device_limit_enabled,
+                        require_access_key=require_access_key,
+                        access_key_valid=False,
+                        error_code="E010",
+                        message="Mã truy cập không tồn tại, đã bị khóa hoặc đã hết hạn.",
+                        http_status=403,
+                    ),
+                    "key_invalid",
+                )
+            key_valid = False
+
+    if key_row is not None:
+        allowed_cidr = str(key_row.get("allowed_cidr") or "").strip()
+        if allowed_cidr and not match_ip_or_cidr(norm_ip, allowed_cidr):
+            return _finish(
+                _build_decision(
+                    allowed=False,
+                    ip_allowed=False,
+                    device_allowed=False,
+                    client_ip=norm_ip,
+                    ip_check_mode=ip_check_mode,
+                    device_id=norm_device_id,
+                    device_status="unregistered",
+                    active_devices=store.count_active_devices(key_row["key_id"]),
+                    max_devices=int(key_row["max_devices"]),
+                    device_limit_enabled=device_limit_enabled,
+                    require_access_key=require_access_key,
+                    access_key_valid=True,
+                    error_code="E009",
+                    message="Mã truy cập này chỉ được phép sử dụng tại dải IP đã đăng ký.",
+                    http_status=403,
+                ),
+                "ip_blocked",
+            )
+
+    if not device_limit_enabled and not require_access_key and key_row is None:
         dev_status = "unregistered"
         if norm_device_id:
             existing_dev = store.get_device(norm_device_id)
@@ -514,7 +804,7 @@ def evaluate_access(
                             max_devices=global_max_devices,
                             device_limit_enabled=device_limit_enabled,
                             require_access_key=require_access_key,
-                            access_key_valid=True,
+                            access_key_valid=key_valid,
                             error_code="E010",
                             message="Thiết bị này đã bị Quản trị viên khóa.",
                             http_status=403,
@@ -590,86 +880,13 @@ def evaluate_access(
                 max_devices=global_max_devices,
                 device_limit_enabled=device_limit_enabled,
                 require_access_key=require_access_key,
-                access_key_valid=True,
+                access_key_valid=key_valid,
                 error_code="",
                 message="Truy cập hợp lệ.",
                 http_status=200,
             ),
             "allowed",
         )
-
-    # Kiểm tra Access Key khi require_access_key=True hoặc client gửi mã
-    key_row: dict | None = None
-    key_valid = not require_access_key
-    if require_access_key or norm_key_code:
-        if not norm_key_code:
-            return _finish(
-                _build_decision(
-                    allowed=False,
-                    ip_allowed=True,
-                    device_allowed=False,
-                    client_ip=norm_ip,
-                    ip_check_mode=ip_check_mode,
-                    device_id=norm_device_id,
-                    device_status="unregistered",
-                    active_devices=global_active,
-                    max_devices=global_max_devices,
-                    device_limit_enabled=device_limit_enabled,
-                    require_access_key=require_access_key,
-                    access_key_valid=False,
-                    error_code="E010",
-                    message="Hệ thống yêu cầu nhập Mã truy cập (Access Key) để sử dụng.",
-                    http_status=403,
-                ),
-                "key_invalid",
-            )
-
-        key_row = store.get_access_key_by_code(norm_key_code)
-        if not key_row or not key_row.get("is_active") or _is_expired(str(key_row.get("expires_at") or "")):
-            return _finish(
-                _build_decision(
-                    allowed=False,
-                    ip_allowed=True,
-                    device_allowed=False,
-                    client_ip=norm_ip,
-                    ip_check_mode=ip_check_mode,
-                    device_id=norm_device_id,
-                    device_status="unregistered",
-                    active_devices=global_active,
-                    max_devices=global_max_devices,
-                    device_limit_enabled=device_limit_enabled,
-                    require_access_key=require_access_key,
-                    access_key_valid=False,
-                    error_code="E010",
-                    message="Mã truy cập không tồn tại, đã bị khóa hoặc đã hết hạn.",
-                    http_status=403,
-                ),
-                "key_invalid",
-            )
-
-        key_valid = True
-        allowed_cidr = str(key_row.get("allowed_cidr") or "").strip()
-        if allowed_cidr and not match_ip_or_cidr(norm_ip, allowed_cidr):
-            return _finish(
-                _build_decision(
-                    allowed=False,
-                    ip_allowed=False,
-                    device_allowed=False,
-                    client_ip=norm_ip,
-                    ip_check_mode=ip_check_mode,
-                    device_id=norm_device_id,
-                    device_status="unregistered",
-                    active_devices=store.count_active_devices(key_row["key_id"]),
-                    max_devices=int(key_row["max_devices"]),
-                    device_limit_enabled=device_limit_enabled,
-                    require_access_key=require_access_key,
-                    access_key_valid=True,
-                    error_code="E009",
-                    message="Mã truy cập này chỉ được phép sử dụng tại dải IP đã đăng ký.",
-                    http_status=403,
-                ),
-                "ip_blocked",
-            )
 
     # Xác định hạn mức & phạm vi đếm thiết bị (Global vs Access Key)
     if key_row is not None:
@@ -732,7 +949,7 @@ def evaluate_access(
             )
 
         bound_key_id = str(existing_dev.get("access_key_id") or "").strip()
-        if not norm_key_code and bound_key_id:
+        if key_row is None and bound_key_id:
             bound_key = store.get_access_key(bound_key_id)
             if not bound_key or not bound_key.get("is_active") or _is_expired(str(bound_key.get("expires_at") or "")):
                 active_count = store.count_active_devices(scope_key_id)

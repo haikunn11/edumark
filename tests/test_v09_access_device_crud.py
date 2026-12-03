@@ -1189,3 +1189,191 @@ def test_v9_15_adversarial_redteam_regressions(tmp_path, monkeypatch):
     dl_bad = client.get("/api/v1/app/download/apk", follow_redirects=False)
     assert dl_bad.status_code == 404
     assert _err_detail(dl_bad).get("error_code") == "E002"
+
+
+# ==============================================================================
+# V9-16: Debate Round-2 Consensus (Root /sw.js, iOS did/akey, Orphan Key, Scoped Download, Rate-Limit & Env-Seed)
+# ==============================================================================
+def test_v9_16_debate_round2_consensus(tmp_path, monkeypatch):
+    from backend.app.core.database import EduMarkDatabase
+
+    # (a) Root /sw.js trả 200 + Service-Worker-Allowed == "/" (vẫn giữ /static/sw.js)
+    sw_root = client.get("/sw.js")
+    assert sw_root.status_code == 200
+    assert sw_root.headers.get("service-worker-allowed") == "/"
+    assert "no-cache" in sw_root.headers.get("cache-control", "").lower()
+    assert client.get("/static/sw.js").status_code == 200
+
+    # (b) .mobileconfig?did=...&akey=... nhúng đúng did & akey vào URL nhưng giữ nguyên PayloadUUID cố định theo origin
+    mc_plain = client.get("/api/v1/app/ios-profile.mobileconfig")
+    assert mc_plain.status_code == 200
+    assert mc_plain.headers.get("content-disposition", "").startswith("inline;")
+    assert "no-store" in mc_plain.headers.get("cache-control", "").lower()
+    plain_clip = plistlib.loads(mc_plain.content)["PayloadContent"][0]
+
+    mc_seeded = client.get("/api/v1/app/ios-profile.mobileconfig?did=dev_ios12345&akey=gv-lan")
+    assert mc_seeded.status_code == 200
+    seeded_clip = plistlib.loads(mc_seeded.content)["PayloadContent"][0]
+    assert "did=dev_ios12345" in seeded_clip["URL"]
+    assert "akey=GV-LAN" in seeded_clip["URL"]
+    assert seeded_clip["PayloadUUID"] == plain_clip["PayloadUUID"]
+
+    mc_evil = client.get("/api/v1/app/ios-profile.mobileconfig?did=../../evil&akey=bad<script>")
+    evil_clip = plistlib.loads(mc_evil.content)["PayloadContent"][0]
+    assert "evil" not in evil_clip["URL"]
+    assert "script" not in evil_clip["URL"]
+
+    # (c) Mã mồ côi khi require_access_key=False không khóa oan giáo viên trên /api/v1/exams,
+    #     nhưng mã bị khóa is_active=False vẫn chặn 403 E010
+    db.reset_access_control_for_test()
+    orphan_exam = client.get(
+        "/api/v1/exams",
+        headers={"X-Device-Id": "dev_old_teacher01", "X-Access-Key": "GV-ORPHAN-RESET"},
+    )
+    assert orphan_exam.status_code == 200
+
+    orphan_check = client.get(
+        "/api/v1/access/check",
+        headers={"X-Device-Id": "dev_old_teacher01", "X-Access-Key": "GV-ORPHAN-RESET"},
+    )
+    assert orphan_check.status_code == 200
+    assert orphan_check.json()["allowed"] is True
+    assert orphan_check.json()["access_key_valid"] is False
+
+    orphan_reg = client.post(
+        "/api/v1/access/register-device",
+        json={"device_id": "dev_old_teacher01", "access_key": "GV-ORPHAN-RESET"},
+    )
+    assert orphan_reg.status_code == 403
+    assert _err_detail(orphan_reg).get("error_code") == "E010"
+
+    locked_key = client.post(
+        "/api/v1/admin/access-keys",
+        json={"code": "GV-LOCKED-V916", "owner_name": "Giáo viên Khóa", "max_devices": 2, "is_active": False},
+    )
+    assert locked_key.status_code in (200, 201)
+    locked_exam = client.get(
+        "/api/v1/exams",
+        headers={"X-Device-Id": "dev_old_teacher01", "X-Access-Key": "GV-LOCKED-V916"},
+    )
+    assert locked_exam.status_code == 403
+    assert _err_detail(locked_exam).get("error_code") == "E010"
+
+    # Cookie em_adm cho phép Admin Bypass qua evaluate_access khi thiếu header X-Admin-Token (không ảnh hưởng _require_admin_guard)
+    monkeypatch.setattr(settings, "ADMIN_API_TOKEN", "adm_cookie_v916")
+    assert client.post(
+        "/api/v1/admin/ip-rules",
+        json={"ip_or_cidr": "198.51.100.160", "rule_type": "block", "label": "Cookie Admin Test"},
+        headers={"X-Admin-Token": "adm_cookie_v916"},
+    ).status_code in (200, 201)
+    assert client.get("/api/v1/exams", headers={"X-Forwarded-For": "198.51.100.160"}).status_code == 403
+    client.cookies.set("em_adm", "adm_cookie_v916")
+    assert client.get(
+        "/api/v1/exams",
+        headers={"X-Forwarded-For": "198.51.100.160"},
+    ).status_code == 200
+    assert client.get("/api/v1/admin/overview").status_code == 403
+    client.cookies.clear()
+    monkeypatch.setattr(settings, "ADMIN_API_TOKEN", "")
+
+    # (d) Query ?did=...&akey=... hoạt động trên GET /api/v1/exports/excel/TOAN9_01 (nhưng không mở cho API thường)
+    db.reset_access_control_for_test()
+    dl_sub_id = "sub_v9_16_export_01"
+    try:
+        rec = _build_submission_record(dl_sub_id, "Nguyễn Văn Tải APK", score=8.5)
+        db.save_submission(rec)
+        routes.SUBMISSION_DB[dl_sub_id] = rec
+
+        assert client.put(
+            "/api/v1/admin/security/settings",
+            json={"device_limit_enabled": True, "require_access_key": True},
+        ).status_code == 200
+        assert client.post(
+            "/api/v1/admin/access-keys",
+            json={"code": "GV-APK-DL", "owner_name": "Cô Lan APK", "max_devices": 2},
+        ).status_code in (200, 201)
+
+        dl_no_auth = client.get("/api/v1/exports/excel/TOAN9_01")
+        assert dl_no_auth.status_code == 403
+        assert _err_detail(dl_no_auth).get("error_code") == "E010"
+
+        dl_query_ok = client.get("/api/v1/exports/excel/TOAN9_01?did=dev_apk_dl01&akey=GV-APK-DL")
+        assert dl_query_ok.status_code == 200
+        assert dl_query_ok.content.startswith(b"PK")
+
+        # Endpoint không thuộc danh sách tải file không nhận query ?did=&akey=
+        non_dl_query = client.get("/api/v1/exams?did=dev_apk_dl01&akey=GV-APK-DL")
+        assert non_dl_query.status_code == 403
+        assert _err_detail(non_dl_query).get("error_code") == "E010"
+    finally:
+        db.delete_submission(dl_sub_id)
+        routes.SUBMISSION_DB.pop(dl_sub_id, None)
+
+    # (e) Sliding-window Rate-Limit chặn 429 sau 15 lần thử sai mã liên tiếp & ghi tối đa 1 log rate_limited
+    db.reset_access_control_for_test()
+    assert client.put(
+        "/api/v1/admin/security/settings",
+        json={"require_access_key": True},
+    ).status_code == 200
+
+    attacker_ip = "203.0.113.250"
+    for idx in range(14):
+        r_wrong = client.get(
+            "/api/v1/exams",
+            headers={"X-Forwarded-For": attacker_ip, "X-Device-Id": "dev_bf_01", "X-Access-Key": f"WRONG-{idx}"},
+        )
+        assert r_wrong.status_code == 403
+
+    r_15 = client.get(
+        "/api/v1/exams",
+        headers={"X-Forwarded-For": attacker_ip, "X-Device-Id": "dev_bf_01", "X-Access-Key": "WRONG-14"},
+    )
+    assert r_15.status_code == 429
+    assert _err_detail(r_15).get("error_code") == "E010"
+
+    r_16 = client.get(
+        "/api/v1/exams",
+        headers={"X-Forwarded-For": attacker_ip, "X-Device-Id": "dev_bf_01", "X-Access-Key": "WRONG-15"},
+    )
+    assert r_16.status_code == 429
+    assert client.get(
+        "/api/v1/access/check",
+        headers={"X-Forwarded-For": attacker_ip, "X-Access-Key": "WRONG-16"},
+    ).status_code == 429
+
+    # IP khác không bị ảnh hưởng bởi rate-limit của attacker_ip
+    assert client.post(
+        "/api/v1/admin/access-keys",
+        json={"code": "GV-CLEAN-IP", "owner_name": "Thầy Bình", "max_devices": 2},
+    ).status_code in (200, 201)
+    assert client.get(
+        "/api/v1/exams",
+        headers={"X-Forwarded-For": "203.0.113.251", "X-Device-Id": "dev_clean_ip", "X-Access-Key": "GV-CLEAN-IP"},
+    ).status_code == 200
+
+    rl_logs = _unwrap_list(
+        client.get("/api/v1/admin/audit-logs?action=rate_limited").json(),
+        ("logs", "audit_logs", "items"),
+    )
+    attacker_rl_logs = [lg for lg in rl_logs if lg.get("client_ip") == attacker_ip]
+    assert len(attacker_rl_logs) == 1
+
+    # (f) Env-Seed khởi tạo tự động cho Cloud Run Ephemeral SQLite
+    monkeypatch.setattr(settings, "DEFAULT_IP_CHECK_MODE", "whitelist")
+    monkeypatch.setattr(settings, "DEFAULT_IP_WHITELIST", "10.88.0.0/16, 203.0.113.9")
+    monkeypatch.setattr(settings, "DEFAULT_IP_BLACKLIST", "198.51.100.99")
+    monkeypatch.setattr(settings, "DEFAULT_DEVICE_LIMIT_ENABLED", "true")
+    monkeypatch.setattr(settings, "DEFAULT_GLOBAL_MAX_DEVICES", "8")
+    monkeypatch.setattr(settings, "DEFAULT_REQUIRE_ACCESS_KEY", "true")
+    monkeypatch.setattr(settings, "DEFAULT_ACCESS_KEYS", "SEED-LAN:Cô Lan:3;SEED-MINH:Thầy Minh:2")
+
+    ephemeral_db = EduMarkDatabase(str(tmp_path / "cloudrun_seed.db"))
+    seeded_sec = ephemeral_db.get_security_settings()
+    assert seeded_sec["ip_check_mode"] == "whitelist"
+    assert seeded_sec["device_limit_enabled"] is True
+    assert seeded_sec["global_max_devices"] == 8
+    assert seeded_sec["require_access_key"] is True
+    assert len(ephemeral_db.list_ip_rules(rule_type="allow")) == 2
+    assert len(ephemeral_db.list_ip_rules(rule_type="block")) == 1
+    seeded_lan = ephemeral_db.get_access_key_by_code("SEED-LAN")
+    assert seeded_lan is not None and seeded_lan["owner_name"] == "Cô Lan" and seeded_lan["max_devices"] == 3

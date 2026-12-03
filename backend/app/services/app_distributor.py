@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
 import uuid
 from PIL import Image, ImageDraw, ImageFont
 
 from backend.app.core.config import _BACKEND_DIR, _DATA_DIR, _PROJECT_ROOT, settings
 from backend.app.core.database import EduMarkDatabase, db as _default_db
+from backend.app.services.access_control import sanitize_device_id
+
+_ACCESS_KEY_PARAM_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 ICON_SIZES: tuple[int, ...] = (180, 192, 512)
 DEFAULT_STATIC_DIR: str = os.path.join(_BACKEND_DIR, "app", "static")
@@ -108,22 +112,39 @@ def ensure_pwa_icons(static_dir: str | None = None) -> dict[int, str]:
     return paths
 
 
+def _sanitize_access_key_param(raw_key: str | None) -> str:
+    val = (raw_key or "").strip().upper()
+    if val and _ACCESS_KEY_PARAM_RE.fullmatch(val):
+        return val
+    return ""
+
+
 def generate_ios_mobileconfig(
     base_origin: str,
     app_title: str = "EduMark AI",
     static_dir: str | None = None,
+    device_id: str = "",
+    access_key: str = "",
 ) -> bytes:
     """Sinh cấu hình Apple Configuration Profile (.mobileconfig XML plist) cài WebClip toàn màn hình trên iOS."""
     origin = (base_origin or "http://localhost:8000").strip().rstrip("/")
     title = (app_title or "EduMark AI").strip() or "EduMark AI"
-    app_url = f"{origin}/app?from=ios_profile"
+    base_app_url = f"{origin}/app?from=ios_profile"
+
+    clean_did = sanitize_device_id(device_id)
+    clean_akey = _sanitize_access_key_param(access_key)
+    target_url = base_app_url
+    if clean_did:
+        target_url = f"{target_url}&did={clean_did}"
+    if clean_akey:
+        target_url = f"{target_url}&akey={clean_akey}"
 
     icon_paths = ensure_pwa_icons(static_dir)
     with open(icon_paths[180], "rb") as f:
         icon_bytes = f.read()
 
     profile_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, origin))
-    webclip_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, app_url))
+    webclip_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, base_app_url))
 
     webclip_item = {
         "PayloadType": "com.apple.webClip.managed",
@@ -131,7 +152,7 @@ def generate_ios_mobileconfig(
         "PayloadIdentifier": "vn.edumark.ai.webclip.item",
         "PayloadUUID": webclip_uuid,
         "PayloadDisplayName": title,
-        "URL": app_url,
+        "URL": target_url,
         "Label": title,
         "Icon": icon_bytes,
         "FullScreen": True,

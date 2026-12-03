@@ -43,12 +43,32 @@
     } catch (e) { /* ignore */ }
   }
 
+  function cookieSecureSuffix() {
+    try {
+      return (typeof window !== 'undefined' && window.location && window.location.protocol === 'https:') ? '; Secure' : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
   function setCookie(name, value, maxAgeSec) {
     try {
+      var sec = cookieSecureSuffix();
       if (!value) {
-        document.cookie = name + '=; path=/; max-age=0; SameSite=Lax';
+        document.cookie = name + '=; path=/; max-age=0; SameSite=Lax' + sec;
       } else {
-        document.cookie = name + '=' + encodeURIComponent(value) + '; path=/; max-age=' + String(maxAgeSec || 31536000) + '; SameSite=Lax';
+        document.cookie = name + '=' + encodeURIComponent(value) + '; path=/; max-age=' + String(maxAgeSec || 31536000) + '; SameSite=Lax' + sec;
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function setSessionCookie(name, value) {
+    try {
+      var sec = cookieSecureSuffix();
+      if (!value) {
+        document.cookie = name + '=; path=/; max-age=0; SameSite=Lax' + sec;
+      } else {
+        document.cookie = name + '=' + encodeURIComponent(value) + '; path=/; SameSite=Lax' + sec;
       }
     } catch (e) { /* ignore */ }
   }
@@ -70,31 +90,53 @@
     return hex;
   }
 
-  // 1) Đọc ?did=...&akey=... (khi mở từ APK Launcher) rồi xóa query nhạy cảm khỏi thanh địa chỉ
+  function shouldPreserveQueryCredentialsInUrl() {
+    var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+    if (!ua) return false;
+    if (/Zalo|Messenger|FBAN|FBAV|TikTok|BytedanceWebview|musical_ly|Instagram/i.test(ua)) {
+      return true;
+    }
+    var touchPts = (typeof navigator !== 'undefined' && navigator.maxTouchPoints) ? navigator.maxTouchPoints : 0;
+    var isIos = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && touchPts > 1);
+    if (isIos && /CriOS|FxiOS|EdgiOS|GSA|CocCoc/i.test(ua)) {
+      return true;
+    }
+    return false;
+  }
+
+  // 1) Đọc ?did=...&akey=/key=/access_key= (từ APK Launcher, Zalo link hoặc iOS WebClip)
   function absorbQueryCredentials() {
     try {
       if (!window.location || !window.location.search) return;
       var params = new URLSearchParams(window.location.search);
       var hasSensitive = false;
+      var isIosProfile = (params.get('from') === 'ios_profile');
       var qDid = (params.get('did') || '').trim();
-      var qKey = (params.get('akey') || '').trim();
+      var rawKey = params.get('akey') || params.get('key') || params.get('access_key') || '';
+      var qKey = String(rawKey).trim();
 
       if (qDid) {
         hasSensitive = true;
         if (DEVICE_ID_RE.test(qDid)) {
-          safeSetLocal(LS_DEVICE_ID, qDid);
+          if (!isIosProfile || !safeGetLocal(LS_DEVICE_ID)) {
+            safeSetLocal(LS_DEVICE_ID, qDid);
+          }
         }
         params.delete('did');
       }
-      if (params.has('akey')) {
+      if (params.has('akey') || params.has('key') || params.has('access_key')) {
         hasSensitive = true;
         if (qKey) {
-          safeSetLocal(LS_ACCESS_KEY, qKey.toUpperCase());
+          if (!isIosProfile || !safeGetLocal(LS_ACCESS_KEY)) {
+            safeSetLocal(LS_ACCESS_KEY, qKey.toUpperCase());
+          }
         }
         params.delete('akey');
+        params.delete('key');
+        params.delete('access_key');
       }
 
-      if (hasSensitive && window.history && typeof window.history.replaceState === 'function') {
+      if (hasSensitive && !shouldPreserveQueryCredentialsInUrl() && window.history && typeof window.history.replaceState === 'function') {
         var rest = params.toString();
         var cleanUrl = window.location.pathname + (rest ? '?' + rest : '') + (window.location.hash || '');
         window.history.replaceState(null, '', cleanUrl);
@@ -173,7 +215,18 @@
   function setAdminToken(token) {
     var clean = String(token || '').trim();
     safeSetSession(SS_ADMIN_TOKEN, clean);
+    setSessionCookie('em_adm', clean);
     return clean;
+  }
+
+  function decorateDownloadUrl(url) {
+    var raw = String(url || '').trim();
+    if (!raw || raw === '#') return raw;
+    var hashIdx = raw.indexOf('#');
+    var hash = hashIdx !== -1 ? raw.slice(hashIdx) : '';
+    var base = hashIdx !== -1 ? raw.slice(0, hashIdx) : raw;
+    var sep = base.indexOf('?') !== -1 ? '&' : '?';
+    return base + sep + 'did=' + encodeURIComponent(getDeviceId()) + '&akey=' + encodeURIComponent(getAccessKey()) + hash;
   }
 
   function syncCookiesNow() {
@@ -181,6 +234,8 @@
     var ak = getAccessKey();
     if (ak) setCookie('em_akey', ak, 31536000);
     else setCookie('em_akey', '', 0);
+    var adm = getAdminToken();
+    if (adm) setSessionCookie('em_adm', adm);
   }
 
   function setTextIfExists(id, text) {
@@ -199,11 +254,14 @@
   function openAccessGateModal(detail) {
     var info = (detail && typeof detail === 'object') ? detail : {};
     lastGateDetail = info;
+    var isManual = Boolean(info.manual);
     var errCode = String(info.error_code || 'E010');
-    var isIpBlock = errCode === 'E009';
-    var msg = info.message || (isIpBlock
-      ? 'Địa chỉ IP hiện tại không được phép truy cập hệ thống.'
-      : 'Thiết bị chưa được cấp quyền hoặc đã vượt quá giới hạn số thiết bị cho phép.');
+    var isIpBlock = !isManual && errCode === 'E009';
+    var msg = info.message || (isManual
+      ? 'Xem Mã thiết bị của máy hoặc nhập Mã truy cập được cấp.'
+      : (isIpBlock
+        ? 'Địa chỉ IP hiện tại không được phép truy cập hệ thống.'
+        : 'Thiết bị chưa được cấp quyền hoặc đã vượt quá giới hạn số thiết bị cho phép.'));
     var clientIp = info.client_ip || 'Đang xác định...';
     var devId = info.device_id || getDeviceId();
     var devName = getDeviceName();
@@ -214,8 +272,24 @@
     // Desktop modal (#access-gate-modal)
     var deskModal = document.getElementById('access-gate-modal');
     if (deskModal) {
-      setTextIfExists('gate-error-code', isIpBlock ? 'E009 · CHẶN ĐỊA CHỈ IP' : 'E010 · GIỚI HẠN THIẾT BỊ / MÃ TRUY CẬP');
-      setTextIfExists('gate-error-title', isIpBlock ? 'Địa chỉ IP của bạn đang bị hạn chế' : 'Cần xác thực Mã truy cập hoặc cấp quyền thiết bị');
+      var deskCodeEl = document.getElementById('gate-error-code');
+      if (deskCodeEl) {
+        deskCodeEl.className = isManual
+          ? 'em-chip em-chip-green !h-6 !text-[11px] font-mono'
+          : 'em-chip em-chip-magenta !h-6 !text-[11px] font-mono';
+      }
+      setTextIfExists(
+        'gate-error-code',
+        isManual
+          ? 'THIẾT BỊ & MÃ TRUY CẬP'
+          : (isIpBlock ? 'E009 · CHẶN ĐỊA CHỈ IP' : 'E010 · GIỚI HẠN THIẾT BỊ / MÃ TRUY CẬP')
+      );
+      setTextIfExists(
+        'gate-error-title',
+        isManual
+          ? 'Thông tin Thiết bị & Mã truy cập'
+          : (isIpBlock ? 'Địa chỉ IP của bạn đang bị hạn chế' : 'Cần xác thực Mã truy cập hoặc cấp quyền thiết bị')
+      );
       setTextIfExists('gate-error-message', msg);
       setTextIfExists('gate-client-ip', clientIp);
       setTextIfExists('gate-device-id', devId);
@@ -235,7 +309,24 @@
     // Mobile modal (#mob-access-gate-modal)
     var mobModal = document.getElementById('mob-access-gate-modal');
     if (mobModal) {
-      setTextIfExists('mob-gate-error-code', isIpBlock ? 'E009 · Chặn IP' : 'E010 · Giới hạn thiết bị');
+      var mobIcoEl = document.getElementById('mob-gate-ico');
+      if (mobIcoEl) {
+        mobIcoEl.className = isManual ? 'em-ico sm em-i-green' : 'em-ico sm em-i-magenta';
+      }
+      var mobCodeEl = document.getElementById('mob-gate-error-code');
+      if (mobCodeEl) {
+        mobCodeEl.className = isManual
+          ? 'em-chip em-chip-green !h-5 !px-2 !text-[10px] font-mono'
+          : 'em-chip em-chip-magenta !h-5 !px-2 !text-[10px] font-mono';
+      }
+      setTextIfExists(
+        'mob-gate-error-code',
+        isManual ? 'Thiết bị & Mã truy cập' : (isIpBlock ? 'E009 · Chặn IP' : 'E010 · Giới hạn thiết bị')
+      );
+      setTextIfExists(
+        'mob-gate-title',
+        isManual ? 'Thông tin Thiết bị & Mã truy cập' : 'Xác thực Thiết bị & Mã truy cập'
+      );
       setTextIfExists('mob-gate-error-message', msg);
       setTextIfExists('mob-gate-client-ip', clientIp);
       setTextIfExists('mob-gate-device-id', devId);
@@ -252,9 +343,9 @@
       mobModal.classList.remove('hidden');
     }
 
-    // Nếu thiếu client_ip trong response 403, hỏi nhẹ /api/v1/access/check để điền IP thực
+    // Nếu thiếu client_ip trong response 403, hỏi nhẹ /api/v1/access/check?register=false để điền IP thực
     if (!info.client_ip && nativeFetch) {
-      nativeFetch('/api/v1/access/check', { headers: buildInjectedHeaders(null) })
+      nativeFetch('/api/v1/access/check?register=false', { headers: buildInjectedHeaders(null) })
         .then(function (r) { return r.json(); })
         .then(function (chk) {
           if (chk && chk.client_ip) {
@@ -395,6 +486,7 @@
     setAccessKey: setAccessKey,
     getAdminToken: getAdminToken,
     setAdminToken: setAdminToken,
+    decorateDownloadUrl: decorateDownloadUrl,
     registerCurrentDevice: registerCurrentDevice,
     openAccessGateModal: openAccessGateModal,
     closeAccessGateModal: closeAccessGateModal,

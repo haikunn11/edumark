@@ -215,6 +215,9 @@ class EduMarkDatabase:
                 CREATE INDEX IF NOT EXISTS idx_access_audit_created ON access_audit_logs(created_at DESC, log_id DESC);
                 """
             )
+            had_security_row = (
+                conn.execute("SELECT 1 FROM security_settings WHERE id = 1").fetchone() is not None
+            )
             now_iso = datetime.now(timezone.utc).isoformat()
             conn.execute(
                 """
@@ -226,6 +229,113 @@ class EduMarkDatabase:
                 """,
                 (now_iso,),
             )
+        self._seed_access_control_from_env(fresh_security_settings=not had_security_row)
+
+    def _seed_access_control_from_env(self, fresh_security_settings: bool = False) -> None:
+        with self._connect() as conn:
+            sec_exists = conn.execute("SELECT 1 FROM security_settings WHERE id = 1").fetchone() is not None
+            ip_rules_empty = int(conn.execute("SELECT COUNT(*) AS c FROM ip_rules").fetchone()["c"]) == 0
+            access_keys_empty = int(conn.execute("SELECT COUNT(*) AS c FROM access_keys").fetchone()["c"]) == 0
+
+        if not sec_exists:
+            fresh_security_settings = True
+
+        if fresh_security_settings:
+            sec_updates: dict[str, object] = {}
+            raw_mode = str(settings.DEFAULT_IP_CHECK_MODE or "").strip().lower()
+            if raw_mode in ("off", "blacklist", "whitelist"):
+                sec_updates["ip_check_mode"] = raw_mode
+
+            raw_dev_limit = str(settings.DEFAULT_DEVICE_LIMIT_ENABLED or "").strip()
+            if raw_dev_limit:
+                sec_updates["device_limit_enabled"] = _to_bool(raw_dev_limit, False)
+
+            raw_max_dev = str(settings.DEFAULT_GLOBAL_MAX_DEVICES or "").strip()
+            if raw_max_dev:
+                try:
+                    parsed_max = int(raw_max_dev)
+                    if parsed_max >= 1:
+                        sec_updates["global_max_devices"] = parsed_max
+                except ValueError:
+                    pass
+
+            raw_req_key = str(settings.DEFAULT_REQUIRE_ACCESS_KEY or "").strip()
+            if raw_req_key:
+                sec_updates["require_access_key"] = _to_bool(raw_req_key, False)
+
+            if sec_updates:
+                try:
+                    self.save_security_settings(sec_updates)
+                except ValueError:
+                    pass
+
+        if ip_rules_empty:
+            raw_wl = str(settings.DEFAULT_IP_WHITELIST or "").strip()
+            if raw_wl:
+                for token in raw_wl.split(","):
+                    cidr = token.strip()
+                    if not cidr:
+                        continue
+                    try:
+                        self.save_ip_rule(
+                            {
+                                "ip_or_cidr": cidr,
+                                "rule_type": "allow",
+                                "label": "Env Seed Whitelist",
+                                "is_active": True,
+                            }
+                        )
+                    except ValueError:
+                        pass
+
+            raw_bl = str(settings.DEFAULT_IP_BLACKLIST or "").strip()
+            if raw_bl:
+                for token in raw_bl.split(","):
+                    cidr = token.strip()
+                    if not cidr:
+                        continue
+                    try:
+                        self.save_ip_rule(
+                            {
+                                "ip_or_cidr": cidr,
+                                "rule_type": "block",
+                                "label": "Env Seed Blacklist",
+                                "is_active": True,
+                            }
+                        )
+                    except ValueError:
+                        pass
+
+        if access_keys_empty:
+            raw_keys = str(settings.DEFAULT_ACCESS_KEYS or "").strip()
+            if raw_keys:
+                for entry in raw_keys.split(";"):
+                    item = entry.strip()
+                    if not item:
+                        continue
+                    parts = [p.strip() for p in item.split(":", 2)]
+                    code = parts[0].upper() if parts else ""
+                    if not code:
+                        continue
+                    owner_name = parts[1] if len(parts) >= 2 and parts[1] else f"Giáo viên ({code})"
+                    max_devices = 2
+                    if len(parts) >= 3 and parts[2]:
+                        try:
+                            max_devices = max(1, int(parts[2]))
+                        except ValueError:
+                            max_devices = 2
+                    try:
+                        self.save_access_key(
+                            {
+                                "code": code,
+                                "owner_name": owner_name,
+                                "max_devices": max_devices,
+                                "is_active": True,
+                                "note": "Env Seed",
+                            }
+                        )
+                    except ValueError:
+                        pass
 
     def ping(self) -> bool:
         try:
@@ -750,6 +860,12 @@ class EduMarkDatabase:
                 """,
                 (now,),
             )
+        try:
+            from backend.app.services.access_control import clear_auth_rate_limits
+
+            clear_auth_rate_limits()
+        except ImportError:
+            pass
 
     # --- IP Rules ---
     @staticmethod
