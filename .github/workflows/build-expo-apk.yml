@@ -34,14 +34,25 @@ jobs:
           cache: 'npm'
           cache-dependency-path: 'expo-app/package-lock.json'
 
-      - name: Setup Java 17 (Temurin)
-        uses: actions/setup-java@v4
+      - name: Setup Java 17 and 21 (Temurin — JDK 21 default for AGP 9.x)
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: |
+            17
+            21
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure preinstalled Android SDK and accept licenses
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "ERROR: Preinstalled Android SDK not found at $SDK_ROOT" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -119,7 +130,10 @@ jobs:
           import pathlib
           import re
 
-          gradle_path = pathlib.Path("expo-app/android/app/build.gradle")
+          gradle_groovy = pathlib.Path("expo-app/android/app/build.gradle")
+          gradle_kts = pathlib.Path("expo-app/android/app/build.gradle.kts")
+          is_kts = gradle_kts.exists() and not gradle_groovy.exists()
+          gradle_path = gradle_kts if is_kts else gradle_groovy
           src = gradle_path.read_text(encoding="utf-8")
 
           def find_block_span(text: str, header_regex: str, start_pos: int = 0) -> tuple[int, int]:
@@ -138,52 +152,68 @@ jobs:
                           return (start_pos + m.start(), idx + 1)
               raise RuntimeError(f"Unclosed brace for {header_regex!r} in {gradle_path}")
 
-          # 1. Configure signingConfigs.release reading EDUMARK_UPLOAD_* env vars
           sc_start, sc_end = find_block_span(src, r"\bsigningConfigs\s*\{")
           sc_block = src[sc_start:sc_end]
-          if not re.search(r"\brelease\s*\{", sc_block):
-              release_signing_block = (
-                  "\n        release {\n"
-                  "            if (System.getenv(\"EDUMARK_UPLOAD_STORE_FILE\")) {\n"
-                  "                storeFile file(System.getenv(\"EDUMARK_UPLOAD_STORE_FILE\"))\n"
-                  "                storePassword System.getenv(\"EDUMARK_UPLOAD_STORE_PASSWORD\")\n"
-                  "                keyAlias System.getenv(\"EDUMARK_UPLOAD_KEY_ALIAS\")\n"
-                  "                keyPassword System.getenv(\"EDUMARK_UPLOAD_KEY_PASSWORD\")\n"
-                  "            }\n"
-                  "        }\n"
+          if is_kts:
+              if 'create("release")' not in sc_block and 'getByName("release")' not in sc_block:
+                  release_signing_block = (
+                      '\n        create("release") {\n'
+                      '            val sf = System.getenv("EDUMARK_UPLOAD_STORE_FILE")\n'
+                      '            if (!sf.isNullOrBlank()) {\n'
+                      '                storeFile = file(sf)\n'
+                      '                storePassword = System.getenv("EDUMARK_UPLOAD_STORE_PASSWORD")\n'
+                      '                keyAlias = System.getenv("EDUMARK_UPLOAD_KEY_ALIAS")\n'
+                      '                keyPassword = System.getenv("EDUMARK_UPLOAD_KEY_PASSWORD")\n'
+                      '            }\n'
+                      '        }\n'
+                  )
+                  open_brace_idx = sc_block.index("{") + 1
+                  src = src[:sc_start] + sc_block[:open_brace_idx] + release_signing_block + sc_block[open_brace_idx:] + src[sc_end:]
+              bt_start, bt_end = find_block_span(src, r"\bbuildTypes\s*\{")
+              bt_block = src[bt_start:bt_end]
+              rel_start, rel_end = find_block_span(bt_block, r'(?:getByName\(\s*"release"\s*\)|\brelease)\s*\{')
+              rel_block = bt_block[rel_start:rel_end]
+              rel_block_patched, count = re.subn(
+                  r'signingConfig\s*=\s*signingConfigs\.getByName\(\s*"debug"\s*\)',
+                  'signingConfig = signingConfigs.getByName("release")',
+                  rel_block,
               )
-              open_brace_idx = sc_block.index("{") + 1
-              sc_block_patched = (
-                  sc_block[:open_brace_idx]
-                  + release_signing_block
-                  + sc_block[open_brace_idx:]
+              if count == 0 and 'getByName("release")' not in rel_block:
+                  open_rel = rel_block.index("{") + 1
+                  rel_block_patched = rel_block[:open_rel] + '\n            signingConfig = signingConfigs.getByName("release")\n' + rel_block[open_rel:]
+              src = src[:bt_start] + bt_block[:rel_start] + rel_block_patched + bt_block[rel_end:] + src[bt_end:]
+          else:
+              if not re.search(r"\brelease\s*\{", sc_block):
+                  release_signing_block = (
+                      "\n        release {\n"
+                      "            if (System.getenv(\"EDUMARK_UPLOAD_STORE_FILE\")) {\n"
+                      "                storeFile file(System.getenv(\"EDUMARK_UPLOAD_STORE_FILE\"))\n"
+                      "                storePassword System.getenv(\"EDUMARK_UPLOAD_STORE_PASSWORD\")\n"
+                      "                keyAlias System.getenv(\"EDUMARK_UPLOAD_KEY_ALIAS\")\n"
+                      "                keyPassword System.getenv(\"EDUMARK_UPLOAD_KEY_PASSWORD\")\n"
+                      "            }\n"
+                      "        }\n"
+                  )
+                  open_brace_idx = sc_block.index("{") + 1
+                  src = src[:sc_start] + sc_block[:open_brace_idx] + release_signing_block + sc_block[open_brace_idx:] + src[sc_end:]
+              bt_start, bt_end = find_block_span(src, r"\bbuildTypes\s*\{")
+              bt_block = src[bt_start:bt_end]
+              rel_start, rel_end = find_block_span(bt_block, r"\brelease\s*\{")
+              rel_block = bt_block[rel_start:rel_end]
+              rel_block_patched, count = re.subn(
+                  r"\bsigningConfig\s+signingConfigs\.debug\b",
+                  "signingConfig signingConfigs.release",
+                  rel_block,
               )
-              src = src[:sc_start] + sc_block_patched + src[sc_end:]
-
-          # 2. Replace signingConfig signingConfigs.debug -> signingConfig signingConfigs.release inside buildTypes.release
-          bt_start, bt_end = find_block_span(src, r"\bbuildTypes\s*\{")
-          bt_block = src[bt_start:bt_end]
-          rel_start, rel_end = find_block_span(bt_block, r"\brelease\s*\{")
-          rel_block = bt_block[rel_start:rel_end]
-          rel_block_patched, count = re.subn(
-              r"\bsigningConfig\s+signingConfigs\.debug\b",
-              "signingConfig signingConfigs.release",
-              rel_block,
-          )
-          if count == 0 and "signingConfigs.release" not in rel_block:
-              open_rel = rel_block.index("{") + 1
-              rel_block_patched = (
-                  rel_block[:open_rel]
-                  + "\n            signingConfig signingConfigs.release\n"
-                  + rel_block[open_rel:]
-              )
-          bt_block_patched = bt_block[:rel_start] + rel_block_patched + bt_block[rel_end:]
-          src = src[:bt_start] + bt_block_patched + src[bt_end:]
+              if count == 0 and "signingConfigs.release" not in rel_block:
+                  open_rel = rel_block.index("{") + 1
+                  rel_block_patched = rel_block[:open_rel] + "\n            signingConfig signingConfigs.release\n" + rel_block[open_rel:]
+              src = src[:bt_start] + bt_block[:rel_start] + rel_block_patched + bt_block[rel_end:] + src[bt_end:]
 
           assert "EDUMARK_UPLOAD_STORE_FILE" in src
-          assert "signingConfig signingConfigs.release" in src
+          assert ("signingConfigs.release" in src) or ('getByName("release")' in src)
           gradle_path.write_text(src, encoding="utf-8")
-          print("Patched expo-app/android/app/build.gradle for release signingConfig.")
+          print(f"Patched {gradle_path} for release signingConfig.")
           EOF
 
       - name: Prepare Release Keystore and build signed Standalone APK (ARM64 + ARMv7)
