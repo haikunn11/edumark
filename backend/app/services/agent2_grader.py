@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 import json
+import math
 import re
 from backend.app.models.schemas import (
     ExamRubric,
@@ -14,6 +16,12 @@ from backend.app.models.schemas import (
 )
 from backend.app.core.config import settings
 from backend.app.services.math_verifier import verify_question_math
+from backend.app.services.provider_auth import (
+    _format_credits_402_hint,
+    _is_credits_402_error,
+    _redact_secret,
+    get_ai_request_context,
+)
 
 
 def match_student_questions_to_rubric(
@@ -167,6 +175,10 @@ def match_student_questions_to_rubric(
                 )
         used_student_indices.add(idx)
 
+    # Tầng 5: Bài thi chỉ có đúng 1 câu trong đề và 1 câu trong bài làm (vd mã câu ghi tự do)
+    if not matched and len(rubric_qs) == 1 and len(student_qs) == 1:
+        matched[rubric_qs[0].question_id] = student_qs[0]
+
     return matched
 
 
@@ -236,6 +248,271 @@ def _extract_json_dict(text: str) -> dict | list:
 
 _SCORE_EPS = 0.01
 
+_URL_PROTECT_RE = re.compile(r"https?://[^\s<>\"']+", flags=re.IGNORECASE)
+_MATH_SPAN_SPLIT_RE = re.compile(r"(\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\])+\$)")
+_TEX_TEXT_BLOCK_RE = re.compile(r"\\text\s*\{[^{}]*\}")
+_PROSE_PROTECT_PATTERNS: tuple[re.Pattern, ...] = (
+    # Ngày tháng đầy đủ (04/12/2026) và có ngữ cảnh tiếng Việt (ngày 25/11)
+    re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b"),
+    re.compile(r"(?:ngày|ngay|hôm|hom|tháng|thang|hạn|han|lịch|lich|sáng|chiều|tối|đêm)\s+\d{1,2}/\d{1,2}\b", flags=re.IGNORECASE),
+    # Điểm số kèm đơn vị (0.75/1.0đ, 8/10 điểm) hoặc thập phân (0.5/1.5, 0.75/1.0)
+    re.compile(r"\b\d+(?:[.,]\d+)?\s*/\s*\d+(?:[.,]\d+)?\s*(?:đ|điểm|diem|pt|pts)(?![A-Za-zÀ-ỹ0-9_])", flags=re.IGNORECASE),
+    re.compile(r"\b\d+[.,]\d+\s*/\s*\d+(?:[.,]\d+)?\b"),
+    re.compile(r"\b\d+\s*/\s*\d+[.,]\d+\b"),
+    re.compile(r"(?:điểm|diem|đạt|dat|tổng|tong|thang|chấm|cham|mức)\s*[:=]?\s*\d+(?:[.,]\d+)?\s*/\s*\d+(?:[.,]\d+)?\b", flags=re.IGNORECASE),
+    # Bộ đếm trang/câu/bước/ảnh (trang 2/4, 9/9 câu, 3/3 bước) & tỉ lệ n/n (1/1, 2/2)
+    re.compile(
+        r"(?:trang|câu|cau|bài|bai|ảnh|anh|bước|buoc|tiêu\s*chí|tieu\s*chi|ý|y|mục|muc|học\s*sinh|hoc\s*sinh|hs|lần|lan|phần|phan|dòng|dong|phương\s*trình|pt)\s+\d+\s*/\s*\d+\b",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b\d+\s*/\s*\d+\s+(?:trang|câu|cau|bài|bai|ảnh|anh|bước|buoc|tiêu\s*chí|tieu\s*chi|ý|y|học\s*sinh|hoc\s*sinh|hs|lần|lan|phần|phan|dòng|dong|phương\s*trình|biểu\s*thức|nghiệm)\b",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(r"(?<![-\w/.])\b(\d+)/\1\b(?![\w/.])"),
+    # Chuỗi nhiều dấu gạch chéo (c/g/c, a/b/c) & từ tiếng Việt/Anh ghép bằng dấu gạch (THCS/THPT, Đúng/Sai, nhân/chia)
+    re.compile(r"(?<![A-Za-zÀ-ỹ0-9_])[A-Za-zÀ-ỹ0-9]+(?:/[A-Za-zÀ-ỹ0-9]+){2,}(?![A-Za-zÀ-ỹ0-9_])"),
+    re.compile(r"[A-Za-zÀ-ỹ]{2,}/[A-Za-zÀ-ỹ]{2,}"),
+    # Đơn vị vật lý/tốc độ phổ biến (m/s, km/h)
+    re.compile(r"\b(?:m/s|km/h|km/giờ|l/s|g/cm|kg/m)\b", flags=re.IGNORECASE),
+)
+
+_SCIENTIFIC_TONE_AND_LATEX_RULES = """QUY TẮC VĂN PHONG KHOA HỌC & CHUẨN LATEX (BẮT BUỘC TUYỆT ĐỐI):
+- VĂN PHONG KHOA HỌC, KHÁCH QUAN, THẲNG THẮN, NGẮN GỌN:
+  + TUYỆT ĐỐI KHÔNG nịnh nọt, KHÔNG dùng lời khen sáo rỗng hay sến (CẤM các cụm từ: "rất tốt", "xuất sắc", "tuyệt vời", "giải quyết rất tốt", "vận dụng tốt", "xử lý tốt", "đáng khen", "khích lệ").
+  + Nếu đúng trọn vẹn: nêu ngắn gọn, trung tính đúng thao tác và kết quả đạt được (vd: "Đúng thứ tự phép tính, quy đồng và rút gọn chuẩn xác ra $\\frac{1}{12}$.").
+  + Nếu có lỗi sai hoặc thiếu sót: trình bày trực diện theo cấu trúc khoa học: `Đạt: ... | Lỗi sai: chỉ rõ dòng và bản chất sai toán học | Khắc phục: hướng sửa trực tiếp`.
+- CHUẨN LATEX TUYỆT ĐỐI (KHÔNG VIẾT THÔ ASCII):
+  + MỌI phân số, căn thức, lũy thừa, trị tuyệt đối, tập hợp, góc, tam giác, quan hệ song song/vuông góc trong `teacher_summary_comment`, `criteria_evaluations[].name` và `criteria_evaluations[].feedback` BẮT BUỘC viết bằng LaTeX chuẩn đặt trong `$...$` (vd: `$\\frac{a}{b}$`, `$\\sqrt{2}$`, `$\\sqrt{\\frac{4}{25}}$`, `$\\left(\\frac{-1}{3}\\right)^2$`, `$\\triangle AMB = \\triangle DMC$`, `$\\widehat{BMA}$`, `$AB \\parallel DC$`, `$\\Rightarrow$`, `$\\le$`, `$\\ge$`, `$\\neq$`, `$\\in$`, `$\\cdot$`).
+  + TUYỆT ĐỐI KHÔNG viết thô kiểu `a/b`, `-13/60`, `sqrt(2)`, `sqrt(4/25)`, `=>`, `//`, `!=`!"""
+
+
+def _replace_balanced_ascii_sqrt(s: str, inner_transform=None, wrap_dollar: bool = False) -> str:
+    """Chuyển `sqrt(...)` (cân bằng ngoặc đơn, hỗ trợ lồng nhau) sang `\\sqrt{...}` hoặc `$\\sqrt{...}$`."""
+    out: list[str] = []
+    n = len(s)
+    i = 0
+    while i < n:
+        m = re.search(r"(?<![\\A-Za-zÀ-ỹ0-9_])sqrt\s*\(", s[i:])
+        if not m:
+            out.append(s[i:])
+            break
+        start_abs = i + m.start()
+        open_paren = i + m.end() - 1
+        depth = 0
+        close_paren = -1
+        for j in range(open_paren, n):
+            ch = s[j]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    close_paren = j
+                    break
+        if close_paren == -1:
+            out.append(s[i : open_paren + 1])
+            i = open_paren + 1
+            continue
+        out.append(s[i:start_abs])
+        raw_inner = s[open_paren + 1 : close_paren].strip()
+        rec_inner = _replace_balanced_ascii_sqrt(raw_inner, inner_transform=inner_transform, wrap_dollar=False)
+        if inner_transform is not None:
+            rec_inner = inner_transform(rec_inner)
+        latex_sqrt = f"\\sqrt{{{rec_inner}}}"
+        out.append(f"${latex_sqrt}$" if wrap_dollar else latex_sqrt)
+        i = close_paren + 1
+    return "".join(out)
+
+
+def _normalize_math_span_inner(expr: str) -> str:
+    """Chuẩn hóa nội dung BÊN TRONG cặp `$...$` / `$$...$$`: chuyển `sqrt(...)`, `a/b`, `=>`, `<=`, `>=`, `!=`, `//`, `*`."""
+    if not expr:
+        return expr
+    # Bảo vệ các khối \text{...} để không sửa chữ tiếng Việt bên trong
+    text_stash: list[str] = []
+
+    def _stash_tex_text(m: re.Match) -> str:
+        idx = len(text_stash)
+        text_stash.append(m.group(0))
+        return f"\x01TXT{idx}\x01"
+
+    s = _TEX_TEXT_BLOCK_RE.sub(_stash_tex_text, expr)
+
+    # Chuẩn hóa ký hiệu Unicode sang lệnh LaTeX
+    s = (
+        s.replace("⇔", "\\Leftrightarrow")
+        .replace("⇒", "\\Rightarrow")
+        .replace("≠", "\\neq")
+        .replace("≤", "\\le")
+        .replace("≥", "\\ge")
+        .replace("−", "-")
+        .replace("×", "\\times")
+        .replace("∈", "\\in")
+        .replace("∉", "\\notin")
+        .replace("∠", "\\angle")
+        .replace("⊥", "\\perp")
+        .replace("∥", "\\parallel")
+    )
+    s = re.sub(r"Δ\s*([A-Z]{2,4})\b", r"\\triangle \1", s)
+
+    # Chuyển sqrt(...) cân bằng ngoặc (đệ quy chuẩn hóa phân số bên trong!)
+    s = _replace_balanced_ascii_sqrt(s, inner_transform=_normalize_math_span_inner, wrap_dollar=False)
+
+    # Toán tử so sánh / suy ra / song song / nhân
+    s = re.sub(r"(?<![<>=!])<=>(?![<>=])", r"\\Leftrightarrow", s)
+    s = re.sub(r"(?<![<>=!])=>(?![<>=])", r"\\Rightarrow", s)
+    s = re.sub(r"(?<![<>=!])<=(?![<>=])", r"\\le", s)
+    s = re.sub(r"(?<![<>=!])>=(?![<>=])", r"\\ge", s)
+    s = re.sub(r"(?<![<>=!])!=(?![<>=])", r"\\neq", s)
+    s = re.sub(r"(?<![/])//(?![/])", r" \\parallel ", s)
+    s = re.sub(r"(?<![\\^\{])\*(?!\})", r" \\cdot ", s)
+
+    # Phân số có ngoặc đơn không lồng nhau: (x+1)/(x-2), (-1)/3, 2/(x-1)
+    s = re.sub(
+        r"\(([^()]{1,40})\)\s*/\s*\(([^()]{1,40})\)",
+        lambda m: f"\\frac{{{m.group(1).strip()}}}{{{m.group(2).strip()}}}",
+        s,
+    )
+    s = re.sub(
+        r"\(([^()]{1,40})\)\s*/\s*([0-9]+(?:\.[0-9]+)?|[a-zA-Z](?:_[0-9a-zA-Z]+)?)(?![\w./])",
+        lambda m: f"\\frac{{{m.group(1).strip()}}}{{{m.group(2).strip()}}}",
+        s,
+    )
+    s = re.sub(
+        r"(?<![\\/\w.])([0-9]+(?:\.[0-9]+)?|[a-zA-Z](?:_[0-9a-zA-Z]+)?)\s*/\s*\(([^()]{1,40})\)",
+        lambda m: f"\\frac{{{m.group(1).strip()}}}{{{m.group(2).strip()}}}",
+        s,
+    )
+
+    # Phân số đơn giản: 1/12, -3/4 (dấu trừ nằm ngoài -> -\frac{3}{4}), a/b, 2x/3, x^2/4, \sqrt{2}/2
+    _atom = r"(?:\\sqrt\{[^{}]+\}|[0-9]+(?:[a-zA-Z](?![a-zA-Z]))?|[a-zA-Z](?![a-zA-Z])(?:_[0-9a-zA-Z])?)(?:\^(?:\{[^{}]+\}|[0-9a-zA-Z]))?"
+    _simple_frac_re = re.compile(rf"(?<![\\/\w])(?<!\d\.)({_atom})\s*/\s*({_atom})(?![/\w])(?!\.\d)")
+    for _ in range(3):
+        nxt = _simple_frac_re.sub(lambda m: f"\\frac{{{m.group(1)}}}{{{m.group(2)}}}", s)
+        if nxt == s:
+            break
+        s = nxt
+
+    s = re.sub(r"[ \t]{2,}", " ", s)
+
+    for idx, orig in enumerate(text_stash):
+        s = s.replace(f"\x01TXT{idx}\x01", orig)
+    return s
+
+
+def _normalize_prose_span(seg: str) -> str:
+    """Chuẩn hóa toán học nằm NGOÀI `$...$` trong lời nhận xét tiếng Việt mà tuyệt đối không phá điểm số, ngày tháng, bộ đếm, URL."""
+    if not seg:
+        return seg
+    protected: list[str] = []
+
+    def _stash(m: re.Match) -> str:
+        idx = len(protected)
+        protected.append(m.group(0))
+        return f"\x02PRT{idx}\x02"
+
+    s = seg
+    for pat in _PROSE_PROTECT_PATTERNS:
+        s = pat.sub(_stash, s)
+
+    # 1. sqrt(...) -> $\sqrt{...}$ (chuẩn hóa phân số/toán tử bên trong căn)
+    s = _replace_balanced_ascii_sqrt(s, inner_transform=_normalize_math_span_inner, wrap_dollar=True)
+
+    # Tạm bảo vệ các đoạn $...$ vừa sinh từ sqrt(...) để không bị bọc $ lồng nhau
+    def _stash_new_math(m: re.Match) -> str:
+        idx = len(protected)
+        protected.append(m.group(0))
+        return f"\x02PRT{idx}\x02"
+
+    s = _MATH_SPAN_SPLIT_RE.sub(_stash_new_math, s)
+
+    # 2. Quan hệ hình học: AB // DC -> $AB \parallel DC$, ΔAMB -> $\triangle AMB$
+    s = re.sub(r"\b([A-Z]{2,3})\s*//\s*([A-Z]{2,3})\b", lambda m: _stash(re.match(r".*", f"${m.group(1)} \\parallel {m.group(2)}$")), s)
+    s = re.sub(r"Δ\s*([A-Z]{2,4})\b", lambda m: _stash(re.match(r".*", f"$\\triangle {m.group(1)}$")), s)
+
+    # 3. Phân số số học trong văn xuôi (vd -13/60 -> $-\frac{13}{60}$, 11/16 -> $\frac{11}{16}$)
+    def _fmt_num_frac(m: re.Match) -> str:
+        sign = "-" if m.group(1) == "-" else ""
+        num, den = m.group(2), m.group(3)
+        return _stash(re.match(r".*", f"${sign}\\frac{{{num}}}{{{den}}}$"))
+
+    s = re.sub(r"(?<![\\A-Za-zÀ-ỹ0-9_/-])(?<!\d\.)(-?)(\d+)/(\d+)(?![A-Za-zÀ-ỹ0-9_/])(?!\.\d)", _fmt_num_frac, s)
+
+    # 4. Phân số biến đơn ngắn trong văn xuôi (vd a/b -> $\frac{a}{b}$, -x/2 -> $-\frac{x}{2}$, 1/x -> $\frac{1}{x}$)
+    def _fmt_var_frac(m: re.Match) -> str:
+        sign = "-" if m.group(1) == "-" else ""
+        num, den = m.group(2), m.group(3)
+        return _stash(re.match(r".*", f"${sign}\\frac{{{num}}}{{{den}}}$"))
+
+    s = re.sub(
+        r"(?<![\\A-Za-zÀ-ỹ0-9_/-])(?<!\d\.)(-?)([a-zA-Z0-9])/([a-zA-Z0-9])(?![A-Za-zÀ-ỹ0-9_/])(?!\.\d)",
+        lambda m: (
+            _fmt_var_frac(m)
+            if (m.group(2).isalpha() or m.group(3).isalpha()) and m.group(2) != "đ" and m.group(3) != "đ"
+            else m.group(0)
+        ),
+        s,
+    )
+
+    # 5. Toán tử ASCII rời ngoài $...$
+    s = re.sub(r"(?<![<>=!])<=>(?![<>=])", r"$\\Leftrightarrow$", s)
+    s = re.sub(r"(?<![<>=!])=>(?![<>=])", r"$\\Rightarrow$", s)
+    s = re.sub(r"(?<![<>=!])<=(?![<>=])", r"$\\le$", s)
+    s = re.sub(r"(?<![<>=!])>=(?![<>=])", r"$\\ge$", s)
+    s = re.sub(r"(?<![<>=!])!=(?![<>=])", r"$\\neq$", s)
+
+    # Khôi phục toàn bộ placeholder theo thứ tự ngược để hỗ trợ lồng nhau an toàn
+    for idx in range(len(protected) - 1, -1, -1):
+        s = s.replace(f"\x02PRT{idx}\x02", protected[idx])
+    return s
+
+
+def format_scientific_math_latex(text: str) -> str:
+    """
+    Hậu xử lý tất định (defense-in-depth v1.3.2) chuẩn hóa toàn bộ công thức Toán sang LaTeX chuẩn (`$...$`):
+    - Chuyển `\\(...\\)` -> `$...$`, `\\[...\\]` -> `$$...$$`.
+    - Chuẩn hóa `sqrt(...)`, phân số `a/b`, `-13/60`, `=>`, `<=`, `>=`, `!=`, `AB // DC`, `ΔAMB`.
+    - Tuyệt đối bảo vệ URL, điểm số (`0.75/1.0đ`, `8/10 điểm`, `1/1`, `0.5/1.5`), ngày tháng (`04/12/2026`, `ngày 25/11`),
+      bộ đếm (`trang 2/4`, `9/9 câu`), chuỗi chữ (`THCS/THPT`, `c/g/c`, `Đúng/Sai`, `nhân/chia`) và lệnh `\\frac` sẵn có.
+    """
+    if not text or not isinstance(text, str):
+        return text or ""
+
+    urls: list[str] = []
+
+    def _stash_url(m: re.Match) -> str:
+        idx = len(urls)
+        urls.append(m.group(0))
+        return f"\x00URL{idx}\x00"
+
+    s = _URL_PROTECT_RE.sub(_stash_url, text)
+    # Chuẩn hóa delimiter \( ... \) và \[ ... \]
+    s = re.sub(r"\\\[([\s\S]*?)\\\]", lambda m: f"$${m.group(1).strip()}$$", s)
+    s = re.sub(r"\\\(([\s\S]*?)\\\)", lambda m: f"${m.group(1).strip()}$", s)
+
+    parts = _MATH_SPAN_SPLIT_RE.split(s)
+    out: list[str] = []
+    for idx, part in enumerate(parts):
+        if not part:
+            continue
+        if idx % 2 == 1:
+            if part.startswith("$$") and part.endswith("$$") and len(part) >= 4:
+                inner = _normalize_math_span_inner(part[2:-2])
+                out.append(f"$${inner}$$")
+            elif part.startswith("$") and part.endswith("$") and len(part) >= 2:
+                inner = _normalize_math_span_inner(part[1:-1])
+                out.append(f"${inner}$")
+            else:
+                out.append(part)
+        else:
+            out.append(_normalize_prose_span(part))
+
+    result = "".join(out)
+    for idx, url in enumerate(urls):
+        result = result.replace(f"\x00URL{idx}\x00", url)
+    return result
+
 
 def _safe_float(val, default: float = 0.0) -> float:
     if val is None or val == "":
@@ -255,6 +532,61 @@ def _unique_evals(res: QuestionGradingResult) -> list[CriterionEvaluation]:
     res.criteria_evaluations = evals
     res.criteria_evaluation = evals
     return list(evals)
+
+
+def _allocate_quarter_points(weights: list[float], target_total: float) -> list[float]:
+    """
+    Phân bổ tổng điểm `target_total` theo trọng số `weights` thành các bội số đẹp của `0.25đ`
+    bằng thuật toán Hamilton (largest remainder) trên đơn vị phần tư điểm (`total_quarters = round(target * 4)`),
+    bảo đảm tổng bằng CHÍNH XÁC `target_total` và KHÔNG sinh số lẻ xấu kiểu `0.33`, `0.67`.
+    Khi `target_total * 4` không phải số nguyên hoặc `total_quarters < len(weights)`, tự động rơi về chia 2 chữ số thập phân.
+    """
+    n = len(weights)
+    if n == 0:
+        return []
+    if target_total <= 0:
+        return [0.0] * n
+
+    safe_w = [max(1e-6, float(w)) for w in weights]
+    w_sum = sum(safe_w)
+    q_float = float(target_total) * 4.0
+    total_q = int(round(q_float))
+    if abs(q_float - total_q) < 1e-6 and total_q >= n:
+        raw = [total_q * (w / w_sum) for w in safe_w]
+        floors = [max(1, int(math.floor(x))) for x in raw]
+        diff = total_q - sum(floors)
+        if diff > 0:
+            order = sorted(
+                range(n),
+                key=lambda i: (raw[i] - floors[i], safe_w[i]),
+                reverse=True,
+            )
+            for i in order[:diff]:
+                floors[i] += 1
+        elif diff < 0:
+            rem = -diff
+            while rem > 0:
+                reducible = [i for i in range(n) if floors[i] > 1]
+                if not reducible:
+                    break
+                reducible.sort(key=lambda i: (raw[i] - floors[i], -safe_w[i]))
+                for i in reducible:
+                    if rem <= 0:
+                        break
+                    floors[i] -= 1
+                    rem -= 1
+        return [round(q * 0.25, 2) for q in floors]
+
+    out: list[float] = []
+    acc = 0.0
+    for idx, w in enumerate(safe_w):
+        if idx == n - 1:
+            val = round(max(0.05, target_total - acc), 2)
+        else:
+            val = round(max(0.05, target_total * (w / w_sum)), 2)
+            acc = round(acc + val, 2)
+        out.append(val)
+    return out
 
 
 def fit_result_to_max(res: QuestionGradingResult, new_max: float | None = None) -> QuestionGradingResult:
@@ -327,6 +659,61 @@ def fit_result_to_max(res: QuestionGradingResult, new_max: float | None = None) 
     return res
 
 
+_LAST_OVERALL_COMMENT_VAR: ContextVar[str] = ContextVar("edumark_last_overall_comment", default="")
+
+
+def build_concise_overall_comment(
+    question_results: list[QuestionGradingResult],
+    total_score: float,
+    max_score: float,
+    llm_overall: str = "",
+) -> str:
+    """
+    Tạo nhận xét tổng quát ngắn gọn (2–3 câu, khoa học, không nịnh nọt, không lặp chi tiết từng câu).
+    """
+    raw = re.sub(r"\s+", " ", str(llm_overall or "")).strip()
+    if raw:
+        formatted = format_scientific_math_latex(raw)
+        if len(formatted) > 460:
+            # Cắt gọn tối đa 3 câu trọn vẹn (tránh cắt giữa cụm $...$)
+            parts = re.split(r"(?<=[.!?])\s+(?=[^$])", formatted)
+            clipped = " ".join(parts[:3]).strip()
+            if len(clipped) > 460:
+                clipped = clipped[:457].rstrip(" ,;:") + "..."
+            formatted = clipped
+        return formatted
+
+    total_q = len(question_results or [])
+    score_txt = f"{total_score:g}/{max_score:g}đ" if max_score > 0 else f"{total_score:g}đ"
+    if total_q == 0:
+        return f"Đã hoàn tất chấm điểm ({score_txt})."
+
+    full_qs: list[str] = []
+    weak_qs: list[str] = []
+    for qr in question_results:
+        q_max = float(qr.total_points or qr.max_score or 0.0)
+        q_earned = float(qr.suggested_score if qr.suggested_score is not None else (qr.earned_points or 0.0))
+        qid = (qr.question_id or "Câu").strip()
+        if q_max > 0 and q_earned + 0.01 >= q_max:
+            full_qs.append(qid)
+        else:
+            weak_qs.append(qid)
+
+    if not weak_qs:
+        return f"Đạt {score_txt} ({len(full_qs)}/{total_q} câu trọn điểm). Bài làm hoàn chỉnh, lập luận và tính toán chính xác, chưa phát hiện sai sót."
+
+    weak_preview = ", ".join(weak_qs[:4]) + ("..." if len(weak_qs) > 4 else "")
+    if full_qs:
+        return (
+            f"Đạt {score_txt} ({len(full_qs)}/{total_q} câu trọn điểm). "
+            f"Nắm chắc các dạng cơ bản nhưng còn sai sót trọng tâm ở {weak_preview} — xem phân tích cụ thể tại từng câu phía trên."
+        )
+    return (
+        f"Đạt {score_txt} (0/{total_q} câu trọn điểm). "
+        f"Cần rà soát lại phương pháp và tính toán ở {weak_preview} theo từng mục chi tiết phía trên."
+    )
+
+
 class ReasoningGradingAgent:
     """Agent 2: Chấm điểm theo Barem từng bước + Kiểm chứng SymPy + Error Propagation."""
 
@@ -340,6 +727,7 @@ class ReasoningGradingAgent:
         self.gemini_oauth_credentials: dict | None = None
         self.model_name = settings.DEFAULT_REASONING_MODEL
         self.openai_model = settings.DEFAULT_OPENAI_MODEL
+        self.last_overall_comment: str = ""
         self.last_usage: dict = {
             "provider": "rule",
             "model": "rule-based",
@@ -350,6 +738,13 @@ class ReasoningGradingAgent:
         }
 
     def reset_last_usage(self) -> None:
+        _LAST_OVERALL_COMMENT_VAR.set("")
+        self.last_overall_comment = ""
+        ctx = get_ai_request_context()
+        if ctx is not None:
+            ctx.reset_grader_usage()
+            if ctx.config is not None:
+                return
         self.last_usage = {
             "provider": "rule",
             "model": "rule-based",
@@ -359,14 +754,123 @@ class ReasoningGradingAgent:
             "total_tokens": 0,
         }
 
+    def _resolve_runtime(self) -> dict:
+        ctx = get_ai_request_context()
+        if ctx is not None and ctx.config is not None:
+            cfg = ctx.config
+            is_gemini = cfg.protocol == "gemini"
+            return {
+                "protocol": "gemini" if is_gemini else "openai",
+                "provider_name": cfg.provider,
+                "api_key": cfg.api_key if (is_gemini and cfg.auth_type != "oauth") else "",
+                "oauth_credentials": (
+                    {"access_token": cfg.access_token}
+                    if (is_gemini and cfg.auth_type == "oauth" and cfg.access_token)
+                    else None
+                ),
+                "account_id": "",
+                "openai_api_key": "" if is_gemini else cfg.api_key,
+                "openai_base_url": "" if is_gemini else cfg.base_url,
+                "openai_extra_headers": {} if is_gemini else dict(cfg.extra_headers or {}),
+                "reasoning_model": cfg.reasoning_model or self.model_name,
+                "openai_model": cfg.reasoning_model or self.openai_model,
+                "is_user_override": True,
+                "secret": cfg.effective_secret,
+            }
+        return {
+            "protocol": self._global_active_provider(),
+            "provider_name": self.active_provider_name or "",
+            "api_key": self.api_key,
+            "oauth_credentials": self.gemini_oauth_credentials,
+            "account_id": self.active_account_id,
+            "openai_api_key": self.openai_api_key,
+            "openai_base_url": self.openai_base_url,
+            "openai_extra_headers": dict(self.openai_extra_headers or {}),
+            "reasoning_model": self.model_name,
+            "openai_model": self.openai_model,
+            "is_user_override": False,
+            "secret": (
+                (self.gemini_oauth_credentials or {}).get("access_token")
+                or self.api_key
+                or self.openai_api_key
+                or ""
+            ),
+        }
+
+    def _global_active_provider(self) -> str:
+        has_oai = bool(
+            (self.active_provider_name == "custom" and self.openai_base_url)
+            or (self.openai_api_key and not self.openai_api_key.startswith("mock_"))
+        )
+        has_gem = bool(
+            (self.api_key and not self.api_key.startswith("mock_"))
+            or (self.gemini_oauth_credentials and self.gemini_oauth_credentials.get("access_token"))
+        )
+        if self.active_provider_name:
+            if self.active_provider_name == "gemini":
+                return "gemini" if has_gem else "mock"
+            return "openai" if has_oai else "mock"
+        pref = (settings.AI_PROVIDER or "openai").lower()
+        if pref == "gemini" and has_gem:
+            return "gemini"
+        if pref == "openai" and has_oai:
+            return "openai"
+        if has_oai:
+            return "openai"
+        if has_gem:
+            return "gemini"
+        return "mock"
+
+    def _set_last_overall_comment(self, text: str) -> None:
+        clean = str(text or "").strip()
+        if clean:
+            _LAST_OVERALL_COMMENT_VAR.set(clean)
+            if not self._resolve_runtime().get("is_user_override"):
+                self.last_overall_comment = clean
+
+    def consume_last_overall_comment(self) -> str:
+        val = (_LAST_OVERALL_COMMENT_VAR.get() or "").strip()
+        _LAST_OVERALL_COMMENT_VAR.set("")
+        if val:
+            return val
+        if not self._resolve_runtime().get("is_user_override"):
+            fallback = (self.last_overall_comment or "").strip()
+            self.last_overall_comment = ""
+            return fallback
+        return ""
+
+    def _record_usage(self, usage: dict, rt: dict) -> None:
+        ctx = get_ai_request_context()
+        if ctx is not None:
+            ctx.record_grader_usage(usage)
+        if not rt.get("is_user_override"):
+            self.last_usage = dict(usage)
+
     @property
     def has_openai_live(self) -> bool:
+        ctx = get_ai_request_context()
+        if ctx is not None and ctx.config is not None:
+            cfg = ctx.config
+            if cfg.protocol != "openai_compatible":
+                return False
+            if cfg.provider == "custom" and cfg.base_url:
+                return True
+            return bool(cfg.api_key and not cfg.api_key.startswith("mock_"))
         if self.active_provider_name == "custom" and self.openai_base_url:
             return True
         return bool(self.openai_api_key and not self.openai_api_key.startswith("mock_"))
 
     @property
     def has_gemini_live(self) -> bool:
+        ctx = get_ai_request_context()
+        if ctx is not None and ctx.config is not None:
+            cfg = ctx.config
+            if cfg.protocol != "gemini":
+                return False
+            return bool(
+                (cfg.api_key and not cfg.api_key.startswith("mock_"))
+                or (cfg.access_token and not cfg.access_token.startswith("mock_"))
+            )
         has_key = bool(self.api_key and not self.api_key.startswith("mock_"))
         has_oauth = bool(self.gemini_oauth_credentials and self.gemini_oauth_credentials.get("access_token"))
         return has_key or has_oauth
@@ -376,27 +880,21 @@ class ReasoningGradingAgent:
         return self._active_provider() != "mock"
 
     def _active_provider(self) -> str:
-        if self.active_provider_name:
-            if self.active_provider_name == "gemini":
+        ctx = get_ai_request_context()
+        if ctx is not None and ctx.config is not None:
+            cfg = ctx.config
+            if cfg.protocol == "gemini":
                 return "gemini" if self.has_gemini_live else "mock"
             return "openai" if self.has_openai_live else "mock"
-        pref = (settings.AI_PROVIDER or "openai").lower()
-        if pref == "gemini" and self.has_gemini_live:
-            return "gemini"
-        if pref == "openai" and self.has_openai_live:
-            return "openai"
-        if self.has_openai_live:
-            return "openai"
-        if self.has_gemini_live:
-            return "gemini"
-        return "mock"
+        return self._global_active_provider()
 
-    def _openai_chat_json(self, client, prompt: str):
+    def _openai_chat_json(self, client, prompt: str, max_tokens: int = 8192, model_override: str = ""):
         kwargs: dict = {
-            "model": self.openai_model,
+            "model": model_override or self.openai_model,
             "messages": [{"role": "user", "content": prompt}],
             "response_format": {"type": "json_object"},
             "temperature": 0.0,
+            "max_tokens": max_tokens,
         }
         try:
             return client.chat.completions.create(**kwargs)
@@ -432,58 +930,78 @@ class ReasoningGradingAgent:
         )
 
         if use_llm or not has_standard_rules:
+            rt = self._resolve_runtime()
             provider = self._active_provider()
             if provider == "openai":
                 try:
                     return self._call_openai_reasoning_grader(question, rubric, math_verification)
                 except Exception as e:
-                    print(f"[Agent 2 Warning] OpenAI Reasoning failed: {e}. Falling back to Rule Engine.")
+                    print(f"[Agent 2 Warning] OpenAI Reasoning failed: {_redact_secret(str(e), rt.get('secret', ''))}. Falling back to Rule Engine.")
             elif provider == "gemini":
                 try:
                     return self._call_gemini_reasoning_grader(question, rubric, math_verification)
                 except Exception as e:
-                    print(f"[Agent 2 Warning] Gemini Reasoning failed: {e}. Falling back to Rule Engine.")
+                    print(f"[Agent 2 Warning] Gemini Reasoning failed: {_redact_secret(str(e), rt.get('secret', ''))}. Falling back to Rule Engine.")
 
         return self._grade_with_rules(question, rubric, run_self_critique, math_verification)
 
-    def grade_auto_rubric_multi(
+    def _call_openai_prompt_json(self, prompt: str, timeout: float = 45.0) -> dict | list:
+        from backend.app.services.provider_auth import build_openai_client
+
+        rt = self._resolve_runtime()
+        client = build_openai_client(
+            api_key=rt["openai_api_key"],
+            base_url=rt["openai_base_url"],
+            extra_headers=rt["openai_extra_headers"],
+            timeout=timeout,
+        )
+        try:
+            resp = self._openai_chat_json(client, prompt, max_tokens=8192, model_override=rt["openai_model"])
+        except Exception as exc:
+            err_s = _redact_secret(str(exc), rt.get("secret", ""))
+            if _is_credits_402_error(err_s):
+                raise RuntimeError(_format_credits_402_hint(rt["provider_name"] or "openrouter")) from exc
+            raise RuntimeError(err_s) from exc
+        usage = getattr(resp, "usage", None)
+        if usage:
+            in_t = int(getattr(usage, "prompt_tokens", 0) or 0)
+            out_t = int(getattr(usage, "completion_tokens", 0) or 0)
+            tot_t = int(getattr(usage, "total_tokens", in_t + out_t) or (in_t + out_t))
+            self._record_usage(
+                {
+                    "provider": rt["provider_name"] or "openai",
+                    "model": rt["openai_model"],
+                    "input_tokens": in_t,
+                    "output_tokens": out_t,
+                    "thinking_tokens": 0,
+                    "total_tokens": tot_t,
+                },
+                rt,
+            )
+        return _extract_json_dict(resp.choices[0].message.content or "")
+
+    @staticmethod
+    def _rescale_results_to_total(results: list[QuestionGradingResult], target_total: float) -> list[QuestionGradingResult]:
+        if not results or target_total <= 0:
+            return results
+        raw_weights = [float(r.total_points or r.max_score or 0.0) for r in results]
+        if sum(raw_weights) <= 0:
+            weights = [1.0] * len(results)
+        else:
+            weights = [w if w > 0 else 0.25 for w in raw_weights]
+        allocated_maxes = _allocate_quarter_points(weights, target_total)
+        return [fit_result_to_max(r, max(0.05, q_max)) for r, q_max in zip(results, allocated_maxes)]
+
+    def _grade_auto_rubric_batch(
         self,
         questions: list[ExtractedQuestion],
         mv_map: dict[str, MathVerificationSummary] | None = None,
+        target_total_points: float = 10.0,
+        enforce_exact_scale: bool = False,
     ) -> tuple[str, list[QuestionGradingResult]]:
-        """
-        Chấm TRỌN BỘ bài làm gồm nhiều câu hỏi (sau khi đã sắp xếp lại từ Folder lộn xộn)
-        trong MỘT lần gọi LLM duy nhất để vừa nhanh vừa phân bổ thang điểm 10.0đ hợp lý.
-        """
-        if not questions:
-            return "Bài thi trống", []
-        if len(questions) == 1:
-            mv = mv_map.get(questions[0].question_id) if mv_map else None
-            title, single_res = self.grade_auto_rubric(questions[0], math_verification=mv)
-            return title, [single_res]
+        from backend.app.services.folder_reassembler import normalize_question_id
 
         provider = self._active_provider()
-        if provider == "mock":
-            # Offline fallback: chấm từng câu bằng rule engine, chia đều 10.0đ
-            per_q = round(10.0 / len(questions), 2)
-            results: list[QuestionGradingResult] = []
-            for idx, q in enumerate(questions):
-                pts = round(10.0 - per_q * (len(questions) - 1), 2) if idx == len(questions) - 1 else per_q
-                rubric = QuestionRubric(
-                    question_id=q.question_id,
-                    question_text=q.question_text or f"Giải {q.question_id}",
-                    max_score=pts,
-                    total_points=pts,
-                    criteria=[
-                        RubricCriterion(criterion_id=f"{q.question_id}_C1_BIEN_DOI", name="Biến đổi và lời giải", max_score=round(pts * 0.7, 2)),
-                        RubricCriterion(criterion_id=f"{q.question_id}_C2_KET_LUAN", name="Kết luận", max_score=round(pts - round(pts * 0.7, 2), 2)),
-                    ],
-                )
-                q_mv = mv_map.get(q.question_id) if mv_map else None
-                results.append(self._grade_with_rules(q, rubric, math_verification=q_mv))
-            return f"Bài thi Toán ({len(questions)} câu — Chế độ Offline)", results
-
-        # Build 1 prompt duy nhất chứa toàn bộ các câu đã sắp đúng thứ tự Câu 1 -> 2 -> 3...
         blocks: list[str] = []
         for q in questions:
             src_note = f" [Từ ảnh: {', '.join(q.source_files)}]" if q.source_files else ""
@@ -495,20 +1013,29 @@ class ReasoningGradingAgent:
                 blocks.append(f"  [SymPy kiểm chứng {q.question_id}]: {q_mv.summary}")
 
         all_solutions = "\n".join(blocks)
+        scale_rule = (
+            f"Phân bổ TỔNG THANG ĐIỂM CHÍNH XÁC BẰNG {target_total_points:.2f}đ cho riêng {len(questions)} câu hỏi dưới đây."
+            if enforce_exact_scale
+            else f"Phân bổ hợp lý tổng thang điểm {target_total_points:.1f}đ cho tất cả các câu (hoặc tổng điểm thực tế nếu đề có ghi sẵn điểm từng câu)."
+        )
         prompt = f"""Bạn là Giám khảo chấm thi môn Toán THCS/THPT Việt Nam.
 Dưới đây là toàn bộ bài làm của 1 học sinh đã được hệ thống gom từ nhiều ảnh chụp và sắp xếp lại ĐÚNG THỨ TỰ CÂU HỎI:
 
 {all_solutions}
 
 NHIỆM VỤ:
-1. Chấm ĐỘC LẬP TỪNG CÂU HỎI đúng theo `question_id` đã liệt kê ở trên (KHÔNG gộp câu, KHÔNG bỏ sót câu nào).
-2. Phân bổ hợp lý tổng thang điểm 10.0đ cho tất cả các câu (hoặc tổng điểm thực tế nếu đề có ghi sẵn điểm từng câu).
+1. Chấm ĐỘC LẬP TỪNG CÂU HỎI đúng theo `question_id` đã liệt kê ở trên (KHÔNG gộp câu, KHÔNG bỏ sót BẤT KỲ câu nào trong {len(questions)} câu).
+2. {scale_rule} BẮT BUỘC chia mọi mức điểm câu và điểm tiêu chí theo bội số đẹp `0.25đ` (`0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0...`) theo chuẩn chấm thi Việt Nam; TUYỆT ĐỐI KHÔNG dùng số lẻ như `0.33`, `0.67`, `1.43`.
 3. Đối chiếu với kết quả kiểm chứng SymPy cho từng câu. Nếu có bước tính sai, chỉ rõ dòng sai và áp dụng Error Propagation (bảo lưu 50% điểm phương pháp các bước sau).
-4. Mọi công thức Toán đặt trong cặp dấu `$...$` để KaTeX hiển thị chuẩn.
+4. PHÁT HIỆN & TRỪ ĐIỂM NGHIÊM LỖI KHÁI NIỆM TOÁN HỌC CƠ BẢN: đặc biệt bắt buộc trừ điểm khi học sinh viết giá trị tuyệt đối bằng số âm (`|A| = -k` với `k > 0`, vd `|x + 1/3| = 1/4 hoặc -1/4`, quên tính chất `|A| \\ge 0`) hoặc căn bậc hai số âm — KHÔNG được cho trọn điểm nếu sai bản chất!
+5. BỎ QUA hoàn toàn mọi hình vẽ, nháp hoặc đoạn lời giải bị học sinh gạch bỏ hoặc ghi chữ `"Bỏ"` / `"Gạch bỏ"`.
+
+{_SCIENTIFIC_TONE_AND_LATEX_RULES}
 
 TRẢ VỀ JSON HỢP LỆ:
 {{
   "detected_exam_title": "<Tên bài kiểm tra và khối lớp>",
+  "overall_comment": "<Nhận xét TỔNG QUÁT toàn bài trong đúng 2-3 câu ngắn, khoa học, khách quan, KHÔNG nịnh nọt, KHÔNG liệt kê lại chi tiết từng câu: chỉ nêu mức đạt chung/mảng kiến thức làm chắc và 1-2 lỗ hổng trọng tâm nhất cần sửa (dùng LaTeX chuẩn $...$ nếu có công thức)>",
   "questions": [
     {{
       "question_id": "Câu 1",
@@ -518,16 +1045,16 @@ TRẢ VỀ JSON HỢP LỆ:
       "affected_steps": [],
       "confidence": 0.95,
       "confidence_level": "green",
-      "teacher_summary_comment": "<Nhận xét sư phạm riêng cho câu này>",
+      "teacher_summary_comment": "<Nhận xét khoa học, khách quan, thẳng thắn; dùng LaTeX chuẩn $...$>",
       "criteria_evaluations": [
         {{
           "criterion_id": "C1_1",
-          "name": "<Tên bước chấm>",
+          "name": "<Tên bước chấm (dùng LaTeX chuẩn $...$ nếu có công thức)>",
           "score": 1.5,
           "max_score": 1.5,
           "status": "passed",
           "error_type": "none",
-          "feedback": "<Nhận xét chi tiết>"
+          "feedback": "<Đánh giá ngắn gọn, thẳng thắn, dùng LaTeX chuẩn $...$>"
         }}
       ]
     }}
@@ -535,33 +1062,10 @@ TRẢ VỀ JSON HỢP LỆ:
 }}
 """
         if provider == "openai":
-            from backend.app.services.provider_auth import build_openai_client
-
-            client = build_openai_client(
-                api_key=self.openai_api_key,
-                base_url=self.openai_base_url,
-                extra_headers=self.openai_extra_headers,
-                timeout=45.0,
-            )
-            resp = self._openai_chat_json(client, prompt)
-            usage = getattr(resp, "usage", None)
-            if usage:
-                in_t = int(getattr(usage, "prompt_tokens", 0) or 0)
-                out_t = int(getattr(usage, "completion_tokens", 0) or 0)
-                tot_t = int(getattr(usage, "total_tokens", in_t + out_t) or (in_t + out_t))
-                self.last_usage = {
-                    "provider": self.active_provider_name or "openai",
-                    "model": self.openai_model,
-                    "input_tokens": in_t,
-                    "output_tokens": out_t,
-                    "thinking_tokens": 0,
-                    "total_tokens": tot_t,
-                }
-            data = _extract_json_dict(resp.choices[0].message.content or "")
+            data = self._call_openai_prompt_json(prompt, timeout=60.0)
         else:
             data = self._generate_gemini_json(prompt)
 
-        # Một số phiên bản Gemini bọc toàn bộ object kết quả trong list 1 phần tử: [{"detected_exam_title": ..., "questions": [...]}]
         if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) and "questions" in data[0]:
             data = data[0]
 
@@ -570,20 +1074,163 @@ TRẢ VỀ JSON HỢP LỆ:
             raw_q_list = data
         else:
             exam_title = str(data.get("detected_exam_title", f"Bài kiểm tra Toán ({len(questions)} câu)"))
+            if data.get("overall_comment"):
+                self._set_last_overall_comment(str(data.get("overall_comment") or ""))
             raw_q_list = data.get("questions", [])
             if not raw_q_list and "criteria_evaluations" in data:
                 raw_q_list = [data]
 
-        parsed_results: list[QuestionGradingResult] = []
-        for idx, q_item in enumerate(raw_q_list):
+        # Kiểm toán phủ 1-1 theo danh sách input `questions`
+        input_exact = {q.question_id: q.question_id for q in questions}
+        input_canon: dict[str, list[str]] = {}
+        for q in questions:
+            _, c_lbl = normalize_question_id(q.question_id)
+            input_canon.setdefault(c_lbl, []).append(q.question_id)
+
+        matched_by_qid: dict[str, QuestionGradingResult] = {}
+        unmatched_raw: list[dict] = []
+
+        for q_item in raw_q_list:
             if not isinstance(q_item, dict):
                 continue
-            fallback_qid = questions[idx].question_id if idx < len(questions) else f"Câu {idx + 1}"
-            qid = str(q_item.get("question_id") or fallback_qid)
-            _, q_res = self._parse_auto_rubric_response(q_item, qid)
-            parsed_results.append(q_res)
+            raw_qid = str(q_item.get("question_id") or "").strip()
+            target_qid = ""
+            if raw_qid in input_exact and raw_qid not in matched_by_qid:
+                target_qid = raw_qid
+            elif raw_qid:
+                _, c_lbl = normalize_question_id(raw_qid)
+                for cand in input_canon.get(c_lbl, []):
+                    if cand not in matched_by_qid:
+                        target_qid = cand
+                        break
+            if target_qid:
+                _, q_res = self._parse_auto_rubric_response(q_item, target_qid)
+                matched_by_qid[target_qid] = q_res
+            else:
+                unmatched_raw.append(q_item)
 
-        return exam_title, parsed_results
+        # Gán phần tử trả về không khớp tên vào vị trí trống tương ứng (nếu còn)
+        remaining_slots = [q.question_id for q in questions if q.question_id not in matched_by_qid]
+        for q_item, slot_qid in zip(unmatched_raw, remaining_slots):
+            _, q_res = self._parse_auto_rubric_response(q_item, slot_qid)
+            matched_by_qid[slot_qid] = q_res
+
+        # Bù bất kỳ câu nào bị LLM bỏ sót bằng follow-up call + quy đổi đúng thang điểm
+        missing_qs = [q for q in questions if q.question_id not in matched_by_qid]
+        if missing_qs:
+            returned_list = [matched_by_qid[q.question_id] for q in questions if q.question_id in matched_by_qid]
+            returned_max_sum = sum(float(r.total_points or r.max_score or 0.0) for r in returned_list)
+            leftover = round(target_total_points - returned_max_sum, 2)
+
+            if leftover >= 0.25 * len(missing_qs):
+                missing_budgets = _allocate_quarter_points([1.0] * len(missing_qs), leftover)
+            else:
+                all_budgets = _allocate_quarter_points([1.0] * len(questions), target_total_points)
+                missing_budgets = all_budgets[-len(missing_qs) :]
+                if returned_list:
+                    keep_budget = round(max(0.25, target_total_points - sum(missing_budgets)), 2)
+                    rescaled_returned = self._rescale_results_to_total(returned_list, keep_budget)
+                    for r in rescaled_returned:
+                        matched_by_qid[r.question_id] = r
+
+            for mq, expected_q_max in zip(missing_qs, missing_budgets):
+                q_mv = mv_map.get(mq.question_id) if mv_map else None
+                try:
+                    _, follow_res = self.grade_auto_rubric(mq, math_verification=q_mv)
+                except Exception:
+                    c1_max, c2_max = _allocate_quarter_points([0.7, 0.3], expected_q_max)
+                    fallback_rubric = QuestionRubric(
+                        question_id=mq.question_id,
+                        question_text=mq.question_text or f"Giải {mq.question_id}",
+                        max_score=expected_q_max,
+                        total_points=expected_q_max,
+                        criteria=[
+                            RubricCriterion(criterion_id=f"{mq.question_id}_C1", name="Biến đổi và lời giải", max_score=c1_max),
+                            RubricCriterion(criterion_id=f"{mq.question_id}_C2", name="Kết luận", max_score=c2_max),
+                        ],
+                    )
+                    follow_res = self._grade_with_rules(mq, fallback_rubric, math_verification=q_mv)
+                follow_res.question_id = mq.question_id
+                matched_by_qid[mq.question_id] = fit_result_to_max(follow_res, expected_q_max)
+
+        ordered_results = [matched_by_qid[q.question_id] for q in questions if q.question_id in matched_by_qid]
+        actual_sum = sum(float(r.total_points or r.max_score or 0.0) for r in ordered_results)
+        if enforce_exact_scale and abs(actual_sum - target_total_points) > 0.02:
+            ordered_results = self._rescale_results_to_total(ordered_results, target_total_points)
+        elif missing_qs and actual_sum > target_total_points + 0.05:
+            ordered_results = self._rescale_results_to_total(ordered_results, target_total_points)
+
+        return exam_title, ordered_results
+
+    def grade_auto_rubric_multi(
+        self,
+        questions: list[ExtractedQuestion],
+        mv_map: dict[str, MathVerificationSummary] | None = None,
+        target_total_points: float = 10.0,
+    ) -> tuple[str, list[QuestionGradingResult]]:
+        """
+        Chấm TRỌN BỘ bài làm gồm nhiều câu hỏi:
+        - `<= 12` câu: chấm trong 1 lần gọi LLM duy nhất kèm kiểm toán phủ 1-1.
+        - `> 12` câu: chia chunk `<= 8` câu với `chunk_max` theo bội số đẹp `0.25đ` sao cho tổng thang điểm bằng CHÍNH XÁC `10.0`.
+        - Mọi câu bị LLM bỏ sót đều được chấm bổ sung và quy đổi qua `fit_result_to_max`.
+        """
+        if not questions:
+            return "Bài thi trống", []
+        if len(questions) == 1:
+            mv = mv_map.get(questions[0].question_id) if mv_map else None
+            title, single_res = self.grade_auto_rubric(questions[0], math_verification=mv)
+            return title, [single_res]
+
+        provider = self._active_provider()
+        if provider == "mock":
+            q_budgets = _allocate_quarter_points([1.0] * len(questions), target_total_points)
+            results: list[QuestionGradingResult] = []
+            for q, pts in zip(questions, q_budgets):
+                c1_max, c2_max = _allocate_quarter_points([0.7, 0.3], pts)
+                rubric = QuestionRubric(
+                    question_id=q.question_id,
+                    question_text=q.question_text or f"Giải {q.question_id}",
+                    max_score=pts,
+                    total_points=pts,
+                    criteria=[
+                        RubricCriterion(criterion_id=f"{q.question_id}_C1_BIEN_DOI", name="Biến đổi và lời giải", max_score=c1_max),
+                        RubricCriterion(criterion_id=f"{q.question_id}_C2_KET_LUAN", name="Kết luận", max_score=c2_max),
+                    ],
+                )
+                q_mv = mv_map.get(q.question_id) if mv_map else None
+                results.append(self._grade_with_rules(q, rubric, math_verification=q_mv))
+            return f"Bài thi Toán ({len(questions)} câu — Chế độ Offline)", results
+
+        if len(questions) <= 12:
+            return self._grade_auto_rubric_batch(
+                questions,
+                mv_map=mv_map,
+                target_total_points=target_total_points,
+                enforce_exact_scale=False,
+            )
+
+        # > 12 câu: chia nhóm <= 8 câu với tổng chunk_max theo bội số 0.25đ bằng chính xác target_total_points (10.0)
+        chunks: list[list[ExtractedQuestion]] = [questions[i : i + 8] for i in range(0, len(questions), 8)]
+        chunk_budgets = _allocate_quarter_points([float(len(c)) for c in chunks], target_total_points)
+        all_results: list[QuestionGradingResult] = []
+        detected_title = ""
+
+        for chunk, chunk_max in zip(chunks, chunk_budgets):
+            c_title, c_res = self._grade_auto_rubric_batch(
+                chunk,
+                mv_map=mv_map,
+                target_total_points=chunk_max,
+                enforce_exact_scale=True,
+            )
+            if not detected_title and c_title:
+                detected_title = c_title
+            all_results.extend(c_res)
+
+        final_sum = sum(float(r.total_points or r.max_score or 0.0) for r in all_results)
+        if abs(final_sum - target_total_points) > 0.02:
+            all_results = self._rescale_results_to_total(all_results, target_total_points)
+
+        return detected_title or f"Bài kiểm tra Toán ({len(questions)} câu)", all_results
 
     def grade_with_exam_rubric(
         self,
@@ -595,8 +1242,10 @@ TRẢ VỀ JSON HỢP LỆ:
         Chấm toàn bộ bài làm của 1 học sinh theo ĐÚNG 1 Biểu điểm chuẩn cố định (`exam_rubric`).
         - Khớp thông minh câu viết tắt (`a, b, c` -> `Câu 2a, 2b, 2c`).
         - Câu học sinh không làm -> 0.0 / max_score (chống chấm phồng thang điểm 10!).
-        - Chấm toàn bộ các câu đã làm trong 1 lượt LLM duy nhất (kèm Đề bài + Đáp án chuẩn + SymPy).
+        - Hỗ trợ chunk `<= 6` khi `> 8` câu đã làm & tự bù câu bị LLM bỏ sót.
         """
+        from backend.app.services.folder_reassembler import normalize_question_id
+
         matched_map = match_student_questions_to_rubric(student_qs, exam_rubric.questions)
         provider = self._active_provider()
 
@@ -630,40 +1279,51 @@ TRẢ VỀ JSON HỢP LỆ:
                     results.append(res)
             return results, matched_map
 
-        blocks: list[str] = []
-        for rq, sq in attempted_pairs:
-            crits_txt = "\n".join(
-                f"    - [{c.criterion_id}] {c.name} (tối đa {c.max_points or c.max_score}đ): {c.required_logic or c.description}"
-                for c in rq.criteria
-            )
-            lines_txt = "\n".join(
-                f"    Dòng {l.line_no} [{l.line_type.value}]: {l.raw_text or l.latex}"
-                for l in _active_lines_of(sq)
-            )
-            q_mv = mv_map.get(sq.question_id) if mv_map else None
-            sympy_txt = f"\n    [SymPy kiểm chứng]: {q_mv.summary}" if (q_mv and q_mv.equations_checked > 0) else ""
-            blocks.append(
-                f"=== {rq.question_id} (Tối đa: {rq.total_points or rq.max_score}đ) ===\n"
-                f"  ĐỀ BÀI CHUẨN: {rq.question_text}\n"
-                f"  BIỂU ĐIỂM & ĐÁP ÁN CHUẨN:\n{crits_txt}\n"
-                f"  BÀI LÀM HỌC SINH (mã gốc: {sq.question_id}):\n{lines_txt}{sympy_txt}"
-            )
+        pair_chunks = (
+            [attempted_pairs]
+            if len(attempted_pairs) <= 12
+            else [attempted_pairs[i : i + 8] for i in range(0, len(attempted_pairs), 8)]
+        )
+        graded_by_qid: dict[str, QuestionGradingResult] = {}
 
-        prompt = f"""Bạn là Giám khảo chấm thi môn Toán THCS/THPT Việt Nam.
+        for chunk_pairs in pair_chunks:
+            blocks: list[str] = []
+            for rq, sq in chunk_pairs:
+                crits_txt = "\n".join(
+                    f"    - [{c.criterion_id}] {c.name} (tối đa {c.max_points or c.max_score}đ): {c.required_logic or c.description}"
+                    for c in rq.criteria
+                )
+                lines_txt = "\n".join(
+                    f"    Dòng {l.line_no} [{l.line_type.value}]: {l.raw_text or l.latex}"
+                    for l in _active_lines_of(sq)
+                )
+                q_mv = mv_map.get(sq.question_id) if mv_map else None
+                sympy_txt = f"\n    [SymPy kiểm chứng]: {q_mv.summary}" if (q_mv and q_mv.equations_checked > 0) else ""
+                blocks.append(
+                    f"=== {rq.question_id} (Tối đa: {rq.total_points or rq.max_score}đ) ===\n"
+                    f"  ĐỀ BÀI CHUẨN: {rq.question_text}\n"
+                    f"  BIỂU ĐIỂM & ĐÁP ÁN CHUẨN:\n{crits_txt}\n"
+                    f"  BÀI LÀM HỌC SINH (mã gốc: {sq.question_id}):\n{lines_txt}{sympy_txt}"
+                )
+
+            prompt = f"""Bạn là Giám khảo chấm thi môn Toán THCS/THPT Việt Nam.
 ĐỀ THI CHUẨN: {exam_rubric.title} (Tổng thang điểm cả đề: {exam_rubric.total_points}đ).
 
 Dưới đây là các câu học sinh ĐÃ LÀM kèm Đề bài chuẩn và Biểu điểm chuẩn:
 {chr(10).join(blocks)}
 
 QUY TẮC CHẤM CHUẨN XÁC TUYỆT ĐỐI:
-1. Chấm CHÍNH XÁC theo `ĐỀ BÀI CHUẨN` và `BIỂU ĐIỂM & ĐÁP ÁN CHUẨN` ở trên (KHÔNG tự bịa đề khác, KHÔNG đổi `max_score` của từng câu).
+1. Chấm CHÍNH XÁC theo `ĐỀ BÀI CHUẨN` và `BIỂU ĐIỂM & ĐÁP ÁN CHUẨN` ở trên (KHÔNG tự bịa đề khác, KHÔNG đổi `max_score` của từng câu, KHÔNG bỏ sót câu nào). Dùng bước điểm đẹp `0.25đ` (`0.25, 0.5, 0.75, 1.0...`) cho từng tiêu chí khi cho điểm từng phần.
 2. Giữ NGUYÊN `question_id` đúng như trong Biểu điểm chuẩn.
 3. Học sinh giải bằng cách khác hợp lệ nhưng ra đúng kết quả vẫn được trọn điểm.
 4. Nếu có lỗi tính toán ở bước trước nhưng các bước sau vẫn đúng phương pháp -> bảo lưu 50% điểm phương pháp (`"error_propagation_detected": true`).
-5. Mọi công thức Toán đặt trong cặp dấu `$...$`.
+5. PHÁT HIỆN & TRỪ ĐIỂM NGHIÊM LỖI KHÁI NIỆM TOÁN HỌC CƠ BẢN (vd viết giá trị tuyệt đối bằng số âm `|A| = -k` như `|x + 1/3| = 1/4 hoặc -1/4`, quên `|A| \\ge 0`). Bỏ qua hình vẽ hoặc lời giải ghi `"Bỏ"` / gạch xóa.
+
+{_SCIENTIFIC_TONE_AND_LATEX_RULES}
 
 TRẢ VỀ JSON HỢP LỆ:
 {{
+  "overall_comment": "<Nhận xét TỔNG QUÁT toàn bài trong đúng 2-3 câu ngắn, khoa học, khách quan, KHÔNG nịnh nọt, KHÔNG liệt kê lại chi tiết từng câu: chỉ nêu mức đạt chung và 1-2 lỗi trọng tâm lớn nhất cần khắc phục (dùng LaTeX chuẩn $...$)>",
   "questions": [
     {{
       "question_id": "Câu 2a",
@@ -673,64 +1333,44 @@ TRẢ VỀ JSON HỢP LỆ:
       "affected_steps": [],
       "confidence": 0.96,
       "confidence_level": "green",
-      "teacher_summary_comment": "<Nhận xét cụ thể theo đúng biểu điểm>",
+      "teacher_summary_comment": "<Nhận xét khoa học, khách quan, thẳng thắn theo đúng biểu điểm; dùng LaTeX $...$>",
       "criteria_evaluations": [
         {{
           "criterion_id": "C2A_1",
-          "name": "<Tên tiêu chí>",
+          "name": "<Tên tiêu chí (dùng LaTeX chuẩn $...$ nếu có công thức)>",
           "score": 0.5,
           "max_score": 0.5,
           "status": "passed",
           "error_type": "none",
-          "feedback": "<Nhận xét>"
+          "feedback": "<Nhận xét ngắn gọn, thẳng thắn, dùng LaTeX chuẩn $...$>"
         }}
       ]
     }}
   ]
 }}
 """
-        if provider == "openai":
-            from backend.app.services.provider_auth import build_openai_client
+            if provider == "openai":
+                data = self._call_openai_prompt_json(prompt, timeout=60.0)
+            else:
+                data = self._generate_gemini_json(prompt)
 
-            client = build_openai_client(
-                api_key=self.openai_api_key,
-                base_url=self.openai_base_url,
-                extra_headers=self.openai_extra_headers,
-                timeout=45.0,
-            )
-            resp = self._openai_chat_json(client, prompt)
-            usage = getattr(resp, "usage", None)
-            if usage:
-                in_t = int(getattr(usage, "prompt_tokens", 0) or 0)
-                out_t = int(getattr(usage, "completion_tokens", 0) or 0)
-                tot_t = int(getattr(usage, "total_tokens", in_t + out_t) or (in_t + out_t))
-                self.last_usage = {
-                    "provider": self.active_provider_name or "openai",
-                    "model": self.openai_model,
-                    "input_tokens": in_t,
-                    "output_tokens": out_t,
-                    "thinking_tokens": 0,
-                    "total_tokens": tot_t,
-                }
-            data = _extract_json_dict(resp.choices[0].message.content or "")
-        else:
-            data = self._generate_gemini_json(prompt)
+            if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) and "questions" in data[0]:
+                data = data[0]
+            if isinstance(data, dict) and data.get("overall_comment"):
+                self._set_last_overall_comment(str(data.get("overall_comment") or ""))
+            raw_q_list = data if isinstance(data, list) else data.get("questions", [])
 
-        if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) and "questions" in data[0]:
-            data = data[0]
-        raw_q_list = data if isinstance(data, list) else data.get("questions", [])
-
-        graded_by_qid: dict[str, QuestionGradingResult] = {}
-        rq_by_qid = {rq.question_id: rq for rq, _ in attempted_pairs}
-        for idx, q_item in enumerate(raw_q_list):
-            if not isinstance(q_item, dict):
-                continue
-            fallback_rq = attempted_pairs[idx][0] if idx < len(attempted_pairs) else None
-            qid = str(q_item.get("question_id") or (fallback_rq.question_id if fallback_rq else f"Câu {idx + 1}"))
-            target_rq = rq_by_qid.get(qid) or fallback_rq
-            if target_rq:
-                q_res = self._parse_rubric_response(q_item, target_rq)
-                graded_by_qid[target_rq.question_id] = q_res
+            rq_by_qid = {rq.question_id: rq for rq, _ in chunk_pairs}
+            rq_by_canon = {normalize_question_id(rq.question_id)[1]: rq for rq, _ in chunk_pairs}
+            for idx, q_item in enumerate(raw_q_list):
+                if not isinstance(q_item, dict):
+                    continue
+                fallback_rq = chunk_pairs[idx][0] if idx < len(chunk_pairs) else None
+                qid = str(q_item.get("question_id") or (fallback_rq.question_id if fallback_rq else f"Câu {idx + 1}"))
+                target_rq = rq_by_qid.get(qid) or rq_by_canon.get(normalize_question_id(qid)[1]) or fallback_rq
+                if target_rq:
+                    q_res = self._parse_rubric_response(q_item, target_rq)
+                    graded_by_qid[target_rq.question_id] = q_res
 
         final_results: list[QuestionGradingResult] = []
         for rq in exam_rubric.questions:
@@ -752,9 +1392,9 @@ TRẢ VỀ JSON HỢP LỆ:
             else:
                 sq = matched_map[rq.question_id]
                 q_mv = mv_map.get(sq.question_id) if mv_map else None
-                res = self._grade_with_rules(sq, rq, run_self_critique=True, math_verification=q_mv)
+                res = self.grade_question(sq, rq, run_self_critique=True, use_llm=True, math_verification=q_mv)
                 res.question_id = rq.question_id
-                final_results.append(res)
+                final_results.append(fit_result_to_max(res, rq.total_points or rq.max_score))
 
         return final_results, matched_map
 
@@ -818,11 +1458,12 @@ BÀI LÀM CỦA HỌC SINH (Đã loại bỏ các dòng học sinh gạch bỏ):
 {sympy_block}
 NHIỆM VỤ SƯ PHẠM (ZERO-SHOT PRECISION GRADING):
 1. Tự động nhận diện Đề bài và Khối lớp thực tế từ bài làm của học sinh.
-2. Xây dựng Barem điểm (tổng 10.0đ) DỰA 100% vào bài toán và phương pháp thực tế học sinh trình bày. Không tự bịa cách giải học sinh không viết.
-3. Đối chiếu từng bước tính toán với kết quả kiểm chứng SymPy (nếu có). Nếu phát hiện sai dấu/sai số ở bước nào, chỉ rõ dòng đó và trừ đúng điểm bước đó.
-4. CHỈ yêu cầu ĐKXĐ nếu bài toán thực sự có mẫu thức chứa ẩn hoặc căn thức.
+2. Xây dựng Barem điểm (tổng 10.0đ) DỰA 100% vào bài toán và phương pháp thực tế học sinh trình bày, sử dụng bội số điểm đẹp `0.25đ` (`0.25, 0.5, 0.75, 1.0...`). Không tự bịa cách giải học sinh không viết.
+3. Đối chiếu từng bước tính toán với kết quả kiểm chứng SymPy (nếu có). Nếu phát hiện sai dấu/sai số hoặc sai khái niệm cơ bản (vd giá trị tuyệt đối bằng số âm `|A| = -k`), chỉ rõ dòng đó và trừ đúng điểm bước đó.
+4. CHỈ yêu cầu ĐKXĐ nếu bài toán thực sự có mẫu thức chứa ẩn hoặc căn thức. Bỏ qua hình vẽ hoặc lời giải học sinh ghi `"Bỏ"` / gạch xóa.
 5. ERROR PROPAGATION: Nếu bước trước sai số học nhẹ nhưng các bước sau vẫn dùng đúng phương pháp, bảo lưu 50% điểm phương pháp cho các bước sau và đặt `"error_propagation_detected": true`.
-6. Mọi công thức Toán trong text đặt trong cặp dấu `$...$` để KaTeX hiển thị đẹp.
+
+{_SCIENTIFIC_TONE_AND_LATEX_RULES}
 
 TRẢ VỀ JSON HỢP LỆ:
 {{
@@ -834,16 +1475,16 @@ TRẢ VỀ JSON HỢP LỆ:
   "affected_steps": [],
   "confidence": 0.95,
   "confidence_level": "green",
-  "teacher_summary_comment": "<Lời phê sư phạm chi tiết, cụ thể, khích lệ>",
+  "teacher_summary_comment": "<Nhận xét khoa học, khách quan, thẳng thắn; dùng LaTeX chuẩn $...$>",
   "criteria_evaluations": [
     {{
       "criterion_id": "T1",
-      "name": "<Tên bước chấm>",
+      "name": "<Tên bước chấm (dùng LaTeX chuẩn $...$ nếu có công thức)>",
       "score": 5.0,
       "max_score": 5.0,
       "status": "passed",
       "error_type": "none",
-      "feedback": "<Nhận xét chi tiết>"
+      "feedback": "<Đánh giá ngắn gọn, thẳng thắn, dùng LaTeX chuẩn $...$>"
     }}
   ]
 }}
@@ -887,7 +1528,7 @@ TRẢ VỀ JSON HỢP LỆ:
             evals.append(
                 CriterionEvaluation(
                     criterion_id=str(c_data.get("criterion_id", f"C{idx + 1}")),
-                    name=str(c_data.get("name", f"Tiêu chí {idx + 1}")),
+                    name=format_scientific_math_latex(str(c_data.get("name", f"Tiêu chí {idx + 1}"))),
                     score=earned_c,
                     earned_points=earned_c,
                     max_score=max_c,
@@ -895,7 +1536,7 @@ TRẢ VỀ JSON HỢP LỆ:
                     status=str(c_data.get("status", "passed")),
                     matched=c_data.get("status") != "failed",
                     error_type=str(c_data.get("error_type", "none")),
-                    feedback=str(c_data.get("feedback", "")),
+                    feedback=format_scientific_math_latex(str(c_data.get("feedback", ""))),
                 )
             )
 
@@ -920,7 +1561,9 @@ TRẢ VỀ JSON HỢP LỆ:
             affected_steps=[str(s) for s in data.get("affected_steps", [])],
             confidence=round(conf, 2),
             confidence_level=conf_lvl,
-            teacher_summary_comment=str(data.get("teacher_summary_comment", "Đã chấm xong bài làm.")),
+            teacher_summary_comment=format_scientific_math_latex(
+                str(data.get("teacher_summary_comment", "Đã hoàn tất chấm điểm theo tiêu chí."))
+            ),
         )
         # v0.7.1: điểm câu = Σ tiêu chí (không tin suggested_score tự khai), quy đổi nếu tiêu chí vượt thang câu
         return exam_title, fit_result_to_max(q_res, total_max)
@@ -930,33 +1573,10 @@ TRẢ VỀ JSON HỢP LỆ:
         question: ExtractedQuestion | list[ExtractedQuestion],
         math_verification: MathVerificationSummary | None = None,
     ) -> tuple[str, QuestionGradingResult]:
-        from backend.app.services.provider_auth import build_openai_client
-
-        client = build_openai_client(
-            api_key=self.openai_api_key,
-            base_url=self.openai_base_url,
-            extra_headers=self.openai_extra_headers,
-            timeout=30.0,
-        )
         q_list = question if isinstance(question, list) else [question]
         primary_qid = q_list[0].question_id if q_list else "Q1"
         prompt = self._build_auto_rubric_prompt(q_list, math_verification)
-
-        response = self._openai_chat_json(client, prompt)
-        usage = getattr(response, "usage", None)
-        if usage:
-            in_t = int(getattr(usage, "prompt_tokens", 0) or 0)
-            out_t = int(getattr(usage, "completion_tokens", 0) or 0)
-            tot_t = int(getattr(usage, "total_tokens", in_t + out_t) or (in_t + out_t))
-            self.last_usage = {
-                "provider": self.active_provider_name or "openai",
-                "model": self.openai_model,
-                "input_tokens": in_t,
-                "output_tokens": out_t,
-                "thinking_tokens": 0,
-                "total_tokens": tot_t,
-            }
-        data = _extract_json_dict(response.choices[0].message.content or "")
+        data = self._call_openai_prompt_json(prompt, timeout=30.0)
         return self._parse_auto_rubric_response(data, primary_qid)
 
     def _generate_gemini_json(self, prompt: str) -> dict:
@@ -964,14 +1584,16 @@ TRẢ VỀ JSON HỢP LỆ:
         from google.genai import types
         from backend.app.services.provider_auth import build_gemini_client
 
+        rt = self._resolve_runtime()
         client = build_gemini_client(
-            api_key=self.api_key,
-            oauth_credentials=self.gemini_oauth_credentials,
-            account_id=self.active_account_id,
+            api_key=rt["api_key"],
+            oauth_credentials=rt["oauth_credentials"],
+            account_id=rt["account_id"],
+            timeout_ms=65_000,
         )
         candidate_models: list[str] = []
         for m in (
-            self.model_name,
+            rt["reasoning_model"],
             "gemini-3-flash-preview",
             "gemini-3.1-flash-lite",
             "gemini-3.1-flash-lite-preview",
@@ -987,6 +1609,7 @@ TRẢ VỀ JSON HỢP LỆ:
                 cfg_kwargs: dict = {
                     "response_mime_type": "application/json",
                     "temperature": 0.0,
+                    "max_output_tokens": 16384,
                 }
                 try:
                     # Giới hạn thinking budget nhỏ (256) giúp chấm nhanh ~2-4s mà vẫn chuẩn toán
@@ -1017,24 +1640,29 @@ TRẢ VỀ JSON HỢP LỆ:
                     out_t = int(getattr(um, "candidates_token_count", 0) or 0)
                     th_t = int(getattr(um, "thoughts_token_count", 0) or 0)
                     tot_t = int(getattr(um, "total_token_count", in_t + out_t + th_t) or (in_t + out_t + th_t))
-                    self.last_usage = {
-                        "provider": "gemini",
-                        "model": model_id,
-                        "input_tokens": in_t,
-                        "output_tokens": out_t,
-                        "thinking_tokens": th_t,
-                        "total_tokens": tot_t,
-                    }
+                    self._record_usage(
+                        {
+                            "provider": "gemini",
+                            "model": model_id,
+                            "input_tokens": in_t,
+                            "output_tokens": out_t,
+                            "thinking_tokens": th_t,
+                            "total_tokens": tot_t,
+                        },
+                        rt,
+                    )
                 return _extract_json_dict(response.text or "")
             except Exception as e:
                 last_exc = e
-                err_s = str(e)
+                err_s = _redact_secret(str(e), rt.get("secret", ""))
                 if any(code in err_s for code in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
-                    raise
+                    raise RuntimeError(err_s) from e
                 print(f"[Agent 2 Fallback] Model {model_id} lỗi ({err_s[:100]}), thử model kế tiếp...")
                 continue
 
-        raise last_exc or RuntimeError("Gemini Reasoning thất bại trên tất cả model dự phòng.")
+        raise RuntimeError(
+            _redact_secret(str(last_exc or "Gemini Reasoning thất bại trên tất cả model dự phòng."), rt.get("secret", ""))
+        )
 
     def _call_gemini_auto_reasoning_grader(
         self,
@@ -1074,10 +1702,12 @@ BÀI LÀM CỦA HỌC SINH (Đã lọc bỏ dòng gạch xóa):
 {student_solution}
 {sympy_block}
 QUY TẮC SƯ PHẠM BẮT BUỘC:
-1. Đánh giá từng tiêu chí trong Barem (`passed` | `partial` | `failed`), điểm từng tiêu chí nằm trong `[0, max_points]`.
-2. CHỈ trừ điểm tiêu chí ĐKXĐ nếu bài toán thực sự có mẫu thức chứa ẩn hoặc căn thức.
-3. ERROR PROPAGATION: Nếu sai tính toán ở bước trên nhưng bước sau vẫn đúng phương pháp, bảo lưu 50% điểm phương pháp cho các bước sau.
-4. Lời phê sư phạm bằng tiếng Việt, khích lệ, chỉ rõ chỗ sai.
+1. Đánh giá từng tiêu chí trong Barem (`passed` | `partial` | `failed`), điểm từng tiêu chí nằm trong `[0, max_points]` và ưu tiên bội số đẹp `0.25đ`.
+2. CHỈ trừ điểm tiêu chí ĐKXĐ nếu bài toán thực sự có mẫu thức chứa ẩn hoặc căn thức. Bỏ qua hình vẽ hoặc lời giải ghi `"Bỏ"` / gạch xóa.
+3. Phát hiện & trừ điểm nghiêm lỗi khái niệm cơ bản (vd giá trị tuyệt đối bằng số âm `|A| = -k`).
+4. ERROR PROPAGATION: Nếu sai tính toán ở bước trên nhưng bước sau vẫn đúng phương pháp, bảo lưu 50% điểm phương pháp cho các bước sau.
+
+{_SCIENTIFIC_TONE_AND_LATEX_RULES}
 
 TRẢ VỀ JSON HỢP LỆ:
 {{
@@ -1151,7 +1781,7 @@ TRẢ VỀ JSON HỢP LỆ:
             evals.append(
                 CriterionEvaluation(
                     criterion_id=cid_raw or (matched_rc.criterion_id if matched_rc else f"C{idx + 1}"),
-                    name=str(c_data.get("name") or (matched_rc.name if matched_rc else "")),
+                    name=format_scientific_math_latex(str(c_data.get("name") or (matched_rc.name if matched_rc else ""))),
                     score=earned_c,
                     earned_points=earned_c,
                     max_score=max_c,
@@ -1159,7 +1789,7 @@ TRẢ VỀ JSON HỢP LỆ:
                     status=str(c_data.get("status", "passed")),
                     matched=c_data.get("status") != "failed",
                     error_type=str(c_data.get("error_type", "none")),
-                    feedback=str(c_data.get("feedback", "")),
+                    feedback=format_scientific_math_latex(str(c_data.get("feedback", ""))),
                 )
             )
         max_total = rubric.total_points or rubric.max_score
@@ -1182,7 +1812,9 @@ TRẢ VỀ JSON HỢP LỆ:
             affected_steps=[str(s) for s in data.get("affected_steps", [])],
             confidence=round(conf, 2),
             confidence_level=conf_lvl,
-            teacher_summary_comment=str(data.get("teacher_summary_comment", "Đã chấm xong bài làm.")),
+            teacher_summary_comment=format_scientific_math_latex(
+                str(data.get("teacher_summary_comment", "Đã hoàn tất chấm điểm theo tiêu chí."))
+            ),
         )
         # v0.7.1: điểm câu = Σ tiêu chí, kẹp theo điểm tối đa của barem
         return fit_result_to_max(q_res, max_total)
@@ -1193,30 +1825,8 @@ TRẢ VỀ JSON HỢP LỆ:
         rubric: QuestionRubric,
         math_verification: MathVerificationSummary | None = None,
     ) -> QuestionGradingResult:
-        from backend.app.services.provider_auth import build_openai_client
-
-        client = build_openai_client(
-            api_key=self.openai_api_key,
-            base_url=self.openai_base_url,
-            extra_headers=self.openai_extra_headers,
-            timeout=30.0,
-        )
         prompt = self._build_rubric_prompt(question, rubric, math_verification)
-        response = self._openai_chat_json(client, prompt)
-        usage = getattr(response, "usage", None)
-        if usage:
-            in_t = int(getattr(usage, "prompt_tokens", 0) or 0)
-            out_t = int(getattr(usage, "completion_tokens", 0) or 0)
-            tot_t = int(getattr(usage, "total_tokens", in_t + out_t) or (in_t + out_t))
-            self.last_usage = {
-                "provider": self.active_provider_name or "openai",
-                "model": self.openai_model,
-                "input_tokens": in_t,
-                "output_tokens": out_t,
-                "thinking_tokens": 0,
-                "total_tokens": tot_t,
-            }
-        data = _extract_json_dict(response.choices[0].message.content or "")
+        data = self._call_openai_prompt_json(prompt, timeout=30.0)
         return self._parse_rubric_response(data, rubric)
 
     def _call_gemini_reasoning_grader(
@@ -1376,7 +1986,7 @@ TRẢ VỀ JSON HỢP LỆ:
             criteria_evals.append(
                 CriterionEvaluation(
                     criterion_id=crit.criterion_id,
-                    name=crit.name,
+                    name=format_scientific_math_latex(crit.name),
                     score=score,
                     earned_points=score,
                     max_score=max_pt,
@@ -1384,7 +1994,7 @@ TRẢ VỀ JSON HỢP LỆ:
                     status=status,
                     matched=(status != "failed"),
                     error_type=err,
-                    feedback=fb,
+                    feedback=format_scientific_math_latex(fb),
                 )
             )
 
@@ -1429,11 +2039,12 @@ TRẢ VỀ JSON HỢP LỆ:
 
         failed_feedbacks = [c.feedback for c in criteria_evals if c.status == "failed"]
         if not failed_feedbacks and not error_prop_detected:
-            summary = "Em làm bài rất tốt, trình bày mạch lạc và nắm chắc kiến thức!"
+            summary = "Đạt trọn điểm các tiêu chí của câu hỏi; biến đổi và kết luận đúng yêu cầu."
         elif error_prop_detected:
-            summary = "Em nắm chắc phương pháp giải, nhưng cần chú ý cẩn thận trong tính toán để tránh sai sót dây chuyền."
+            summary = "Đạt: đúng phương pháp ở các bước sau | Lỗi sai: sai sót tính toán ở bước trước gây lan truyền kết quả | Khắc phục: kiểm tra lại phép tính tại bước phát sinh lỗi."
         else:
-            summary = f"Em nắm được phương pháp giải cơ bản, tuy nhiên: {'; '.join(failed_feedbacks)}. Cần chú ý cẩn thận hơn!"
+            summary = f"Lỗi sai: {'; '.join(failed_feedbacks)} | Khắc phục: bổ sung đầy đủ các bước thiếu và đối chiếu lại kết quả."
+        summary = format_scientific_math_latex(summary)
 
         return QuestionGradingResult(
             question_id=rubric.question_id,

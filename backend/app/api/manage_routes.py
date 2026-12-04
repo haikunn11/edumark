@@ -24,6 +24,7 @@ from backend.app.services.access_control import (
     extract_client_ip,
     match_ip_or_cidr,
 )
+from backend.app.services.agent1_ocr import vision_agent
 from backend.app.services.app_distributor import (
     build_install_info,
     generate_ios_mobileconfig,
@@ -162,7 +163,7 @@ def check_access_status(
     request: Request,
     register: bool = Query(default=False),
 ) -> dict:
-    """Kiểm tra trạng thái IP + Thiết bị hiện tại (trả 200 kèm đầy đủ 15 trường cho UI, hoặc 429 khi bị rate-limit)."""
+    """Kiểm tra trạng thái IP + Thiết bị hiện tại (trả 200 kèm 15 trường cũ + trường mở rộng v1.3, hoặc 429 khi rate-limit)."""
     decision = evaluate_access(
         request=request,
         register_if_allowed=register,
@@ -172,6 +173,31 @@ def check_access_status(
     )
     if int(decision.get("http_status") or 200) == 429:
         raise HTTPException(status_code=429, detail=decision)
+
+    # Làm giàu thêm các trường additive cho Mobile UX (chỉ đọc, 0 ghi SQLite)
+    raw_key = (
+        (request.headers.get("x-access-key") or "").strip()
+        or unquote(request.cookies.get("em_akey") or "").strip()
+    ).upper()
+    key_row = db.get_access_key_by_code(raw_key) if raw_key else None
+    bound_key_present = False
+    if key_row is None:
+        dev_id = str(decision.get("device_id") or "").strip()
+        if dev_id:
+            dev_row = db.get_device(dev_id)
+            bound_kid = str((dev_row or {}).get("access_key_id") or "").strip()
+            if bound_kid:
+                bound_key_present = True
+                key_row = db.get_access_key(bound_kid)
+
+    key_owner = ""
+    if key_row and key_row.get("is_active") and not _is_expired(str(key_row.get("expires_at") or "")):
+        key_owner = str(key_row.get("owner_name") or "")
+
+    decision["access_key_present"] = bool(raw_key or bound_key_present)
+    decision["access_key_owner"] = key_owner
+    decision["server_ai_configured"] = bool(vision_agent.is_live)
+    decision["stateless_mode_supported"] = True
     return decision
 
 

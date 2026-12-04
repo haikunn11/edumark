@@ -21,6 +21,7 @@ from backend.app.services.agent1_ocr import (
 from backend.app.services.agent2_grader import reasoning_agent
 from backend.app.services.batch import split_pdf_pages
 from backend.app.services.folder_reassembler import _slugify_vi, normalize_question_id
+from backend.app.services.provider_auth import _redact_secret
 
 
 def _build_rubric_extraction_prompt(title: str, grade: int, total_points: float, extra_text: str = "") -> str:
@@ -247,10 +248,11 @@ def _call_gemini_rubric(prompt: str, image_pages: list[bytes]) -> str:
     from google.genai import types
     from backend.app.services.provider_auth import build_gemini_client
 
+    rt = reasoning_agent._resolve_runtime()
     client = build_gemini_client(
-        api_key=reasoning_agent.api_key,
-        oauth_credentials=reasoning_agent.gemini_oauth_credentials,
-        account_id=reasoning_agent.active_account_id,
+        api_key=rt["api_key"],
+        oauth_credentials=rt["oauth_credentials"],
+        account_id=rt["account_id"],
     )
     contents: list = [prompt]
     for img_b in image_pages:
@@ -259,7 +261,7 @@ def _call_gemini_rubric(prompt: str, image_pages: list[bytes]) -> str:
 
     candidate_models: list[str] = []
     for m in (
-        reasoning_agent.model_name,
+        rt["reasoning_model"],
         settings.DEFAULT_REASONING_MODEL,
         "gemini-3-flash-preview",
         "gemini-3.1-flash-lite",
@@ -301,19 +303,23 @@ def _call_gemini_rubric(prompt: str, image_pages: list[bytes]) -> str:
             return resp.text or ""
         except Exception as exc:
             last_exc = exc
-            if any(c in str(exc) for c in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
-                raise
+            err_s = _redact_secret(str(exc), rt.get("secret", ""))
+            if any(c in err_s for c in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
+                raise RuntimeError(err_s) from exc
             continue
-    raise last_exc or RuntimeError("Gemini không thể trích xuất biểu điểm từ đề thi.")
+    raise RuntimeError(
+        _redact_secret(str(last_exc or "Gemini không thể trích xuất biểu điểm từ đề thi."), rt.get("secret", ""))
+    )
 
 
 def _call_openai_rubric(prompt: str, image_pages: list[bytes]) -> str:
     from backend.app.services.provider_auth import build_openai_client
 
+    rt = reasoning_agent._resolve_runtime()
     client = build_openai_client(
-        api_key=reasoning_agent.openai_api_key,
-        base_url=reasoning_agent.openai_base_url,
-        extra_headers=reasoning_agent.openai_extra_headers,
+        api_key=rt["openai_api_key"],
+        base_url=rt["openai_base_url"],
+        extra_headers=rt["openai_extra_headers"],
         timeout=60.0,
     )
     content_blocks: list[dict] = [{"type": "text", "text": prompt}]
@@ -321,22 +327,26 @@ def _call_openai_rubric(prompt: str, image_pages: list[bytes]) -> str:
         b64 = base64.b64encode(_resize_for_vision_api(img_b, max_side=2000)).decode("utf-8")
         content_blocks.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}})
 
-    model = reasoning_agent.openai_model or settings.DEFAULT_OPENAI_MODEL
+    model = rt["openai_model"] or settings.DEFAULT_OPENAI_MODEL
     kwargs: dict = {
         "model": model,
         "messages": [{"role": "user", "content": content_blocks}],
         "response_format": {"type": "json_object"},
         "temperature": 0.0,
+        "max_tokens": 8192,
     }
     try:
-        resp = client.chat.completions.create(**kwargs)
-    except Exception as exc:
-        err_s = str(exc).lower()
-        if "response_format" in err_s or "400" in err_s or "json_object" in err_s:
-            kwargs.pop("response_format", None)
+        try:
             resp = client.chat.completions.create(**kwargs)
-        else:
-            raise
+        except Exception as exc:
+            err_s = str(exc).lower()
+            if "response_format" in err_s or "400" in err_s or "json_object" in err_s:
+                kwargs.pop("response_format", None)
+                resp = client.chat.completions.create(**kwargs)
+            else:
+                raise
+    except Exception as exc:
+        raise RuntimeError(_redact_secret(str(exc), rt.get("secret", ""))) from exc
     return resp.choices[0].message.content or ""
 
 

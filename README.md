@@ -1,4 +1,4 @@
-# EduMark AI — Hệ Thống Chấm Bài Tự Luận Viết Tay Thông Minh (`v1.2.0`)
+# EduMark AI — Hệ Thống Chấm Bài Tự Luận Viết Tay Thông Minh (`v1.3.2`)
 
 > **🎯 Mục tiêu cuối cùng (North Star):** Mở **App** → **Chụp bài làm viết tay của học sinh** → **Nhìn trọn vẹn 100% dữ liệu chữ viết tay** → **Chấm bài chuẩn xác**.
 
@@ -6,7 +6,7 @@
 
 ---
 
-## 🌟 Năng Lực Cốt Lõi Của EduMark AI (`v1.2.0`)
+## 🌟 Năng Lực Cốt Lõi Của EduMark AI (`v1.3.2`)
 
 1. **Chụp 1 Học Sinh hoặc Chụp Cả Xấp Lớp Tự Tách Học Sinh (`student_clusterer.py` & `/app`):**
    - Camera khung A4 chụp liên tiếp ngay trên điện thoại (`1 học sinh` hoặc `Cả lớp — tự tách HS`).
@@ -31,16 +31,17 @@ edumark/
 │   └── app/
 │       ├── main.py                  # Entry Point FastAPI, AccessGuardMiddleware, /, /app, /install
 │       ├── api/                     # routes.py (42 core APIs) & manage_routes.py (Admin CRUD / IP / Device)
-│       ├── core/                    # config.py (v1.2.0), database.py (SQLite WAL 12 bảng), cache.py (MD5 24h), storage.py
+│       ├── core/                    # config.py (v1.3.2), database.py (SQLite WAL 12 bảng), cache.py (MD5 24h), storage.py
 │       ├── models/schemas.py        # Pydantic V2 Contracts
-│       ├── services/                # preprocessor (OpenCV), agent1_ocr, math_verifier (SymPy), agent2_grader,
-│       │                            # student_clusterer, folder_reassembler, rubric_builder, gradebook, batch,
-│       │                            # pipeline, provider_auth, access_control, app_distributor
-│       └── static/                  # mobile.html (/app), index.html (/), install.html (/install), theme, sw.js
+│       ├── services/                # preprocessor (OpenCV), agent1_ocr (per-page + 3-layer name), math_verifier (SymPy),
+│       │                            # agent2_grader, student_clusterer, folder_reassembler, rubric_builder, gradebook,
+│       │                            # batch, pipeline (persist=false stateless), provider_auth (ContextVar + mobile OAuth),
+│       │                            # access_control, app_distributor
+│       └── static/                  # mobile.html (/app), local-store.js (IndexedDB), device-client.js, index.html (/), install.html, sw.js
 ├── mobile-app/                      # Capacitor 6 Android APK Wrapper (EduMarkAI.apk)
 ├── .github/workflows/build-apk.yml  # CI tự động build & phát hành EduMarkAI.apk lên latest-apk
 ├── scripts/                         # start_https_mobile.py (LAN HTTPS Camera), gen_theme_palette.py
-├── tests/                           # Bộ kiểm thử pytest tự động (140 tests)
+├── tests/                           # Bộ kiểm thử pytest tự động (170 tests)
 ├── planning/                        # Hồ sơ SPEC-First
 └── brain4agent/                     # Bộ nhớ Não Bộ Đa Tầng V5.2
 ```

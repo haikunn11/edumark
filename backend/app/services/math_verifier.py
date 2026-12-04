@@ -470,11 +470,16 @@ def verify_question_math(question: ExtractedQuestion) -> MathVerificationSummary
     else:
         summary = f"SymPy đã đọc {total_checked} phương trình toán học hợp lệ."
 
+    from backend.app.services.agent2_grader import format_scientific_math_latex
+
+    formatted_issues = [format_scientific_math_latex(iss) for iss in issues]
+    formatted_summary = format_scientific_math_latex(summary)
+
     return MathVerificationSummary(
         equations_checked=total_checked,
         valid_transitions=valid_transitions,
         invalid_transitions=invalid_transitions,
         detected_roots=detected_roots,
-        issues=issues,
-        summary=summary,
+        issues=formatted_issues,
+        summary=formatted_summary,
     )

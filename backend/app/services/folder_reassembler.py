@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import contextvars
 import hashlib
 import io
 import os
@@ -27,11 +28,16 @@ from backend.app.models.schemas import (
     SubmissionGradingRecord,
     SubmissionStatus,
 )
-from backend.app.services.agent1_ocr import vision_agent
+from backend.app.services.agent1_ocr import (
+    extract_student_name_l2,
+    is_blank_or_default_student_name,
+    vision_agent,
+)
 from backend.app.services.agent2_grader import reasoning_agent
 from backend.app.services.math_verifier import verify_question_math
-from backend.app.services.pipeline import _estimate_cost_usd, _VND_PER_USD
+from backend.app.services.pipeline import _estimate_cost_usd, _VND_PER_USD, build_record_pages
 from backend.app.services.preprocessor import preprocessor
+from backend.app.services.provider_auth import get_ai_request_context
 
 ALLOWED_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 
@@ -226,10 +232,11 @@ def grade_student_folder(
     rubric: ExamRubric,
     student_name: str = "Học sinh ẩn danh",
     max_workers: int = 2,
+    persist: bool = True,
 ) -> SubmissionGradingRecord:
     """
     Chế độ A: 1 Folder = 1 học sinh nhiều trang lộn xộn.
-    1. Tiền xử lý & OCR SONG SONG từng ảnh (tận dụng MD5 Cache cho từng ảnh).
+    1. Tiền xử lý & OCR SONG SONG từng ảnh (chỉ dùng shared cache & ghi đĩa khi persist=True).
     2. Smart Reassembler tự sắp lại Câu 1 -> 2 -> 3 & ghép các mảnh cùng câu.
     3. SymPy kiểm chứng từng câu.
     4. Agent 2 chấm trọn bộ (1 lần gọi LLM cho chế độ AUTO đa câu hoặc khớp Barem chuẩn).
@@ -239,6 +246,9 @@ def grade_student_folder(
         raise ValueError("Danh sách ảnh trong folder không được rỗng.")
 
     t_total_start = time.perf_counter()
+    ctx = get_ai_request_context()
+    is_user_override = bool(ctx is not None and ctx.config is not None)
+    use_shared_cache = bool(persist and not is_user_override)
     sub_id = f"folder_{uuid.uuid4().hex[:8]}"
 
     h = hashlib.md5()
@@ -256,12 +266,17 @@ def grade_student_folder(
     def _preprocess_one(idx_item: tuple[int, tuple[str, bytes]]):
         idx, (fname, raw_bytes) = idx_item
         proc_bytes, q_rep = preprocessor.process_image(raw_bytes)
-        save_name = f"{sub_id}_p{idx}_{re.sub(r'[^0-9a-zA-Z._-]', '_', fname)}"
-        storage.save_file(save_name, proc_bytes, subfolder=rubric.exam_id)
+        if persist:
+            save_name = f"{sub_id}_p{idx}_{re.sub(r'[^0-9a-zA-Z._-]', '_', fname)}"
+            storage.save_file(save_name, proc_bytes, subfolder=rubric.exam_id)
         return fname, raw_bytes, proc_bytes, q_rep
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        pre_results = list(pool.map(_preprocess_one, enumerate(files_data, start=1)))
+        pre_futures = [
+            pool.submit(contextvars.copy_context().run, _preprocess_one, item)
+            for item in enumerate(files_data, start=1)
+        ]
+        pre_results = [f.result() for f in pre_futures]
     preprocess_ms = int(round((time.perf_counter() - t_pre_start) * 1000))
 
     reports = [r[3] for r in pre_results]
@@ -279,14 +294,15 @@ def grade_student_folder(
         applied_transforms=[t for r in reports for t in r.applied_transforms][:20],
     )
 
-    # --- BƯỚC 2: Agent 1 OCR SONG SONG từng ảnh (kèm MD5 Cache từng ảnh) ---
+    # --- BƯỚC 2: Agent 1 OCR SONG SONG từng ảnh (copy ContextVar vào mọi worker!) ---
     t_ocr_start = time.perf_counter()
+    total_pages = len(pre_results)
 
     def _ocr_one(idx_item: tuple[int, tuple[str, bytes, bytes, ImageQualityReport]]):
         idx, (fname, raw_bytes, proc_bytes, q_rep) = idx_item
         img_hash = compute_image_hash(raw_bytes)
         cache_key = f"cache:ocr:{'live' if is_live_key else 'mock'}:{img_hash}"
-        cached = cache.get(cache_key)
+        cached = cache.get(cache_key) if use_shared_cache else None
         if cached:
             qs = [ExtractedQuestion(**q) for q in cached]
             return fname, qs, True, {
@@ -297,18 +313,25 @@ def grade_student_folder(
                 "thinking_tokens": 0,
                 "total_tokens": 0,
             }
-        # Giãn nhẹ giữa các luồng (0.4s) tránh burst 503 trên Gemini Free Tier
+        # Giãn nhẹ giữa các luồng (0.25s) tránh burst 503 trên Gemini Free Tier
         if is_live_key and idx > 1:
-            time.sleep(0.4 * (idx % max(1, workers)))
+            time.sleep(0.25 * ((idx - 1) % max(1, workers)))
         qs, usage = vision_agent.extract_latex_with_usage(
             proc_bytes,
             applied_transforms=q_rep.applied_transforms,
+            page_no=idx,
+            total_pages=total_pages,
         )
-        cache.set(cache_key, [q.model_dump() for q in qs], ttl_seconds=86400)
+        if use_shared_cache:
+            cache.set(cache_key, [q.model_dump() for q in qs], ttl_seconds=86400)
         return fname, qs, False, usage
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        ocr_results = list(pool.map(_ocr_one, enumerate(pre_results, start=1)))
+        ocr_futures = [
+            pool.submit(contextvars.copy_context().run, _ocr_one, item)
+            for item in enumerate(pre_results, start=1)
+        ]
+        ocr_results = [f.result() for f in ocr_futures]
     ocr_ms = int(round((time.perf_counter() - t_ocr_start) * 1000))
 
     all_cache_hit = all(r[2] for r in ocr_results)
@@ -328,12 +351,39 @@ def grade_student_folder(
     # --- BƯỚC 3: Smart Reassembly (Tự sắp Câu 1 -> 2 -> 3 & ghép mảnh cùng câu) ---
     reassembled_questions, reassembly_report = reassemble_extracted_questions(per_file_questions)
 
+    caller_sent_blank = is_blank_or_default_student_name(student_name)
     detected_name = next(
-        (q.student_name_detected.strip() for q in reassembled_questions if q.student_name_detected.strip()),
+        (
+            q.student_name_detected.strip()
+            for q in reassembled_questions
+            if not is_blank_or_default_student_name(q.student_name_detected)
+        ),
         "",
     )
-    final_student_name = student_name
-    if detected_name and (not student_name or student_name.strip() in ("", "Học sinh ẩn danh")):
+    if not detected_name and reassembled_questions:
+        p1_lines = [ln for q in reassembled_questions for ln in q.lines if ln.page_no <= 1][:5]
+        l2_name, _ = extract_student_name_l2(reassembled_questions[0].question_text, p1_lines)
+        if l2_name:
+            detected_name = l2_name
+            reassembled_questions[0].student_name_detected = l2_name
+    if not detected_name and caller_sent_blank and is_live_key and pre_results:
+        p1_orient = next((q.orientation_deg for q in reassembled_questions if q.orientation_deg in (90, 180, 270)), 0)
+        l3_name, _, l3_usage = vision_agent.extract_student_name_from_header(
+            pre_results[0][1],
+            ocr_orientation_deg=p1_orient,
+        )
+        if l3_name:
+            detected_name = l3_name
+            if reassembled_questions:
+                reassembled_questions[0].student_name_detected = l3_name
+        if l3_usage:
+            ocr_in += int(l3_usage.get("input_tokens", 0) or 0)
+            ocr_out += int(l3_usage.get("output_tokens", 0) or 0)
+            ocr_th += int(l3_usage.get("thinking_tokens", 0) or 0)
+            ocr_tot += int(l3_usage.get("total_tokens", 0) or 0)
+
+    final_student_name = (student_name or "").strip() or "Học sinh ẩn danh"
+    if detected_name and caller_sent_blank:
         final_student_name = detected_name
 
     # --- BƯỚC 4: Kiểm chứng toán học SymPy cho từng câu ---
@@ -387,7 +437,11 @@ def grade_student_folder(
         )
 
     grading_ms = int(round((time.perf_counter() - t_grade_start) * 1000))
-    grader_usage = dict(getattr(reasoning_agent, "last_usage", {}))
+    grader_usage = (
+        ctx.snapshot_grader_usage()
+        if ctx is not None
+        else dict(getattr(reasoning_agent, "last_usage", {}))
+    )
     total_ms = int(round((time.perf_counter() - t_total_start) * 1000))
 
     grd_in = int(grader_usage.get("input_tokens", 0) or 0)
@@ -404,9 +458,11 @@ def grade_student_folder(
     total_possible = round(sum(q.total_points or q.max_score for q in question_results), 2) or 10.0
     needs_review = any(q.needs_review for q in question_results) or merged_quality.is_blurry
 
+    logical_page_files = [fname for fname, _, _, _ in pre_results]
     saved_page_files: list[str] = []
-    for idx, (fname, _, _, _) in enumerate(pre_results, start=1):
-        saved_page_files.append(f"{sub_id}_p{idx}_{re.sub(r'[^0-9a-zA-Z._-]', '_', fname)}")
+    if persist:
+        for idx, (fname, _, _, _) in enumerate(pre_results, start=1):
+            saved_page_files.append(f"{sub_id}_p{idx}_{re.sub(r'[^0-9a-zA-Z._-]', '_', fname)}")
 
     record = SubmissionGradingRecord(
         submission_id=sub_id,
@@ -415,7 +471,8 @@ def grade_student_folder(
         student_name=final_student_name,
         detected_student_name=detected_name,
         page_count=len(files_data),
-        page_files=saved_page_files,
+        page_files=saved_page_files if persist else logical_page_files,
+        pages=build_record_pages(logical_page_files, reassembled_questions),
         rubric_version=rubric.rubric_version,
         status=SubmissionStatus.FLAGGED_REVIEW if needs_review else SubmissionStatus.GRADED_DRAFT,
         image_hash=folder_hash,
@@ -457,16 +514,17 @@ def grade_student_folder(
         created_at=datetime.now(timezone.utc).isoformat(),
     )
 
-    # Tự động sinh Output Folder gồm các ảnh đã sắp xếp theo đúng thứ tự Câu 1 -> 2 -> 3 + Báo cáo chấm
-    page_disk_items: list[tuple[int, str, str]] = []
-    upload_dir = os.path.join(settings.UPLOAD_DIR, rubric.exam_id)
-    for idx, (fname, _, _, _) in enumerate(pre_results, start=1):
-        saved_name = saved_page_files[idx - 1]
-        page_disk_items.append((idx, fname, os.path.join(upload_dir, saved_name)))
-    out_dir, sorted_names = build_sorted_output_folder(record, page_disk_items)
-    if record.folder_reassembly:
-        record.folder_reassembly.output_folder_path = out_dir
-        record.folder_reassembly.sorted_output_files = sorted_names
+    # Chỉ sinh Output Folder trên đĩa khi persist=True
+    if persist:
+        page_disk_items: list[tuple[int, str, str]] = []
+        upload_dir = os.path.join(settings.UPLOAD_DIR, rubric.exam_id)
+        for idx, (fname, _, _, _) in enumerate(pre_results, start=1):
+            saved_name = saved_page_files[idx - 1]
+            page_disk_items.append((idx, fname, os.path.join(upload_dir, saved_name)))
+        out_dir, sorted_names = build_sorted_output_folder(record, page_disk_items)
+        if record.folder_reassembly:
+            record.folder_reassembly.output_folder_path = out_dir
+            record.folder_reassembly.sorted_output_files = sorted_names
 
     return record
 

@@ -337,6 +337,7 @@ class SubmissionGradingRecord(BaseModel):
     detected_student_name: str = ""
     page_count: int = 1
     page_files: list[str] = Field(default_factory=list)
+    pages: list[dict] = Field(default_factory=list)
     rubric_version: int = 1
     status: SubmissionStatus = SubmissionStatus.UPLOADED
     image_hash: str = ""
@@ -351,6 +352,7 @@ class SubmissionGradingRecord(BaseModel):
     ai_total_score: float = 0.0
     total_points: float = 10.0
     final_score: float | None = None
+    overall_comment: str = ""
     needs_teacher_review: bool = False
     teacher_note: str | None = None
     created_at: str = ""

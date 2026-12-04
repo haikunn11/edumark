@@ -192,7 +192,7 @@
           <p class="sub">Chụp &amp; Chấm bài tự luận viết tay</p>
         </div>
       </div>
-      <span class="ver-pill">v1.2.0</span>
+      <span class="ver-pill">v1.3.2</span>
     </div>
 
     <div id="view-connecting" class="spinner-box">
@@ -216,8 +216,9 @@
       </div>
 
       <div class="field-group" id="access-key-wrap">
-        <label for="access-key-input">Mã truy cập (nếu có)</label>
-        <input id="access-key-input" class="akey-input" type="text" placeholder="VD: GV-TOAN-01 (để trống nếu không yêu cầu)" autocomplete="off" autocapitalize="characters" />
+        <label for="access-key-input">Mã truy cập Server (Access Key)</label>
+        <input id="access-key-input" class="akey-input" type="text" placeholder="VD: GV-TOAN-01 (để trống nếu server mở tự do)" autocomplete="off" autocapitalize="characters" />
+        <p style="margin:6px 0 0;font-size:11.5px;color:#475569;line-height:1.45;">Mã do Quản trị viên cấp để bảo vệ server AI chung và giới hạn số thiết bị kết nối (để trống nếu server đang mở tự do).</p>
       </div>
 
       <button type="button" id="btn-connect" class="primary-btn" onclick="connectAndOpen()">Kiểm tra &amp; Mở App</button>
@@ -375,7 +376,7 @@
       };
 
       try {
-        const res = await fetch(baseUrl + '/api/v1/access/check', {
+        const res = await fetch(baseUrl + '/api/v1/access/check?register=false', {
           method: 'GET',
           headers: headers,
           cache: 'no-store',

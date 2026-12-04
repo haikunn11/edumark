@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
+import hashlib
 import hmac
+import io
 import json
 import os
 import re
+import secrets
+import threading
+import time
+import uuid
 from html import escape as html_escape
-from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPException, Query, Request, UploadFile
+from urllib.parse import quote
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
 from backend.app.core.config import settings
@@ -55,15 +64,30 @@ from backend.app.services.gradebook import (
 from backend.app.services.pipeline import grading_pipeline
 from backend.app.services.preprocessor import assess_capture_quality
 from backend.app.services.provider_auth import (
+    AIRequestContext,
+    _format_credits_402_hint,
+    _is_credits_402_error,
+    _redact_secret,
     activate_account,
+    check_mobile_auth_rate_limit,
+    claim_stateless_mobile_oauth,
     complete_google_oauth,
     complete_openrouter_oauth,
+    complete_stateless_mobile_oauth,
     create_or_update_api_key_account,
     delete_account,
     get_provider_catalog,
+    has_stateless_oauth_state,
+    parse_user_ai_headers,
+    pop_stateless_oauth_state,
+    refresh_stateless_google_oauth,
+    reset_ai_request_context,
     sanitize_account,
+    set_ai_request_context,
     start_oauth_flow,
+    start_stateless_mobile_oauth,
     test_provider_account,
+    test_stateless_mobile_provider,
 )
 
 
@@ -148,6 +172,385 @@ class OAuthStartRequest(BaseModel):
     reasoning_model: str = ""
     client_id: str = ""
     client_secret: str = ""
+
+
+class MobileOAuthStartRequest(BaseModel):
+    provider: str
+    vision_model: str = ""
+    reasoning_model: str = ""
+
+
+class MobileOAuthClaimRequest(BaseModel):
+    flow_id: str
+    claim_secret: str
+
+
+class MobileProviderTestRequest(BaseModel):
+    provider: str
+    auth_type: str = "api_key"
+    api_key: str = ""
+    access_token: str = ""
+    base_url: str = ""
+    vision_model: str = ""
+    reasoning_model: str = ""
+
+
+class MobileOAuthRefreshRequest(BaseModel):
+    refresh_token: str
+    provider: str = "gemini"
+
+
+class StatelessExcelExportRequest(BaseModel):
+    exam_id: str = "AUTO"
+    format_type: str = "standard"
+    title: str = ""
+    records: list[dict] = []
+    columns: list[str] = []
+    rows: list[list] = []
+
+
+class StatelessJobClaimRequest(BaseModel):
+    job_secret: str = ""
+
+
+_STATELESS_GRADE_JOBS: dict[str, dict] = {}
+_STATELESS_GRADE_JOBS_LOCK = threading.Lock()
+_STATELESS_GRADE_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="edumark-async-grade")
+_STATELESS_GRADE_JOB_TTL_SECONDS = 600
+_STATELESS_GRADE_JOB_MAX_ENTRIES = 32
+_STATELESS_GRADE_JOB_MAX_FAILED_AUTH = 5
+
+
+def clear_stateless_grade_jobs() -> None:
+    """Xóa sạch RAM store các phiên chấm bất đồng bộ (dùng cho test / dọn dẹp)."""
+    with _STATELESS_GRADE_JOBS_LOCK:
+        for job in _STATELESS_GRADE_JOBS.values():
+            ev = job.get("cancel_event")
+            if ev is not None:
+                ev.set()
+        _STATELESS_GRADE_JOBS.clear()
+
+
+def _hash_job_secret(secret: str) -> str:
+    return hashlib.sha256((secret or "").encode("utf-8")).hexdigest()
+
+
+def _prune_stateless_grade_jobs_locked(now: float) -> None:
+    expired_ids = [
+        jid
+        for jid, job in _STATELESS_GRADE_JOBS.items()
+        if (
+            job.get("status") in ("completed", "failed", "cancelled")
+            and float(job.get("completed_at") or 0.0) > 0.0
+            and (now - float(job["completed_at"])) > _STATELESS_GRADE_JOB_TTL_SECONDS
+        )
+        or (
+            job.get("status") in ("queued", "running")
+            and (now - float(job.get("created_at") or now)) > 1800.0
+        )
+    ]
+    for jid in expired_ids:
+        _STATELESS_GRADE_JOBS.pop(jid, None)
+
+    while len(_STATELESS_GRADE_JOBS) >= _STATELESS_GRADE_JOB_MAX_ENTRIES:
+        evictable = [
+            (float(job.get("completed_at") or job.get("created_at") or 0.0), jid)
+            for jid, job in _STATELESS_GRADE_JOBS.items()
+            if job.get("status") in ("completed", "failed", "cancelled")
+        ]
+        if not evictable:
+            break
+        evictable.sort(key=lambda item: item[0])
+        _STATELESS_GRADE_JOBS.pop(evictable[0][1], None)
+
+
+def _compute_job_eta_seconds(job: dict, now: float) -> int:
+    status = str(job.get("status") or "queued")
+    if status in ("completed", "failed", "cancelled"):
+        return 0
+    elapsed = max(0.0, now - float(job.get("created_at") or now))
+    page_count = max(1, int(job.get("total_pages") or 1))
+    mode = str(job.get("mode") or "single")
+    base_total = (8.0 + 4.5 * page_count) if mode == "single" else (10.0 + 5.5 * page_count)
+    pct = int(job.get("progress_pct") or 0)
+    if pct >= 15 and elapsed >= 1.5:
+        obs_total = elapsed * (100.0 / float(max(pct, 15)))
+        weight = min(0.8, pct / 100.0)
+        est_total = (1.0 - weight) * base_total + weight * obs_total
+        rem = int(round(est_total - elapsed))
+    else:
+        rem = int(round(base_total - elapsed))
+    return max(2, rem)
+
+
+def _format_job_status_payload(job: dict, now: float) -> dict:
+    elapsed_sec = max(0, int(round(now - float(job.get("created_at") or now))))
+    if job.get("status") in ("completed", "failed", "cancelled") and float(job.get("completed_at") or 0.0) > 0.0:
+        elapsed_sec = max(0, int(round(float(job["completed_at"]) - float(job.get("created_at") or job["completed_at"]))))
+    return {
+        "job_id": job["job_id"],
+        "mode": job["mode"],
+        "status": job["status"],
+        "stage": job["stage"],
+        "progress_pct": int(job.get("progress_pct") or 0),
+        "detail": str(job.get("detail") or ""),
+        "completed_pages": int(job.get("completed_pages") or 0),
+        "total_pages": int(job.get("total_pages") or 0),
+        "page_count": int(job.get("total_pages") or 0),
+        "elapsed_seconds": elapsed_sec,
+        "eta_seconds": _compute_job_eta_seconds(job, now),
+        "error_code": str(job.get("error_code") or ""),
+        "message": str(job.get("error_message") or ""),
+        "error": str(job.get("error_message") or ""),
+    }
+
+
+def _verify_job_secret_locked(job_id: str, provided_secret: str) -> dict:
+    job = _STATELESS_GRADE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error_code": "E002",
+                "message": "Phiên chấm không tồn tại hoặc đã hết hạn (sau 10 phút). Vui lòng gửi chấm lại.",
+            },
+        )
+    provided_hash = _hash_job_secret((provided_secret or "").strip())
+    if not provided_secret or not hmac.compare_digest(job["secret_hash"], provided_hash):
+        job["failed_attempts"] = int(job.get("failed_attempts") or 0) + 1
+        if job["failed_attempts"] >= _STATELESS_GRADE_JOB_MAX_FAILED_AUTH:
+            _STATELESS_GRADE_JOBS.pop(job_id, None)
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "E007", "message": "Mã bí mật phiên chấm không hợp lệ."},
+        )
+    return job
+
+
+def _register_stateless_grade_job(mode: str, total_pages: int) -> tuple[str, str, threading.Event, dict]:
+    now = time.time()
+    with _STATELESS_GRADE_JOBS_LOCK:
+        _prune_stateless_grade_jobs_locked(now)
+        if len(_STATELESS_GRADE_JOBS) >= _STATELESS_GRADE_JOB_MAX_ENTRIES:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error_code": "E006",
+                    "message": "Máy chủ đang bận xử lý nhiều phiên chấm đồng thời. Vui lòng thử lại sau vài giây.",
+                },
+            )
+        job_id = f"job_{uuid.uuid4().hex[:12]}"
+        job_secret = secrets.token_urlsafe(24)
+        cancel_ev = threading.Event()
+        job_entry = {
+            "job_id": job_id,
+            "secret_hash": _hash_job_secret(job_secret),
+            "mode": mode,
+            "status": "queued",
+            "stage": "queued",
+            "progress_pct": 2,
+            "detail": f"Đã tiếp nhận {total_pages} ảnh, đang đưa vào hàng đợi chấm AI...",
+            "completed_pages": 0,
+            "total_pages": total_pages,
+            "created_at": now,
+            "completed_at": 0.0,
+            "failed_attempts": 0,
+            "cancel_event": cancel_ev,
+            "result": None,
+            "error_code": "",
+            "error_message": "",
+        }
+        _STATELESS_GRADE_JOBS[job_id] = job_entry
+        init_payload = _format_job_status_payload(job_entry, now)
+    init_payload["job_secret"] = job_secret
+    init_payload["expires_in"] = _STATELESS_GRADE_JOB_TTL_SECONDS
+    return job_id, job_secret, cancel_ev, init_payload
+
+
+def _update_stateless_job_progress(
+    job_id: str,
+    stage: str,
+    progress_pct: int,
+    detail: str,
+    completed_pages: int | None = None,
+    total_pages: int | None = None,
+) -> None:
+    with _STATELESS_GRADE_JOBS_LOCK:
+        job = _STATELESS_GRADE_JOBS.get(job_id)
+        if not job or job.get("status") in ("completed", "failed", "cancelled"):
+            return
+        job["status"] = "running"
+        job["stage"] = stage
+        job["progress_pct"] = max(int(job.get("progress_pct") or 0), min(99, int(progress_pct)))
+        if detail:
+            job["detail"] = detail
+        if completed_pages is not None:
+            job["completed_pages"] = max(0, int(completed_pages))
+        if total_pages is not None and int(total_pages) > 0:
+            job["total_pages"] = int(total_pages)
+
+
+def _finish_stateless_job_success(job_id: str, result_dict: dict) -> None:
+    now = time.time()
+    with _STATELESS_GRADE_JOBS_LOCK:
+        job = _STATELESS_GRADE_JOBS.get(job_id)
+        if not job:
+            return
+        if job.get("cancel_event") is not None and job["cancel_event"].is_set():
+            _STATELESS_GRADE_JOBS.pop(job_id, None)
+            return
+        job["status"] = "completed"
+        job["stage"] = "done"
+        job["progress_pct"] = 100
+        job["completed_pages"] = job["total_pages"]
+        job["detail"] = "Chấm bài hoàn tất! Đang nhận kết quả..."
+        job["result"] = result_dict
+        job["completed_at"] = now
+
+
+def _finish_stateless_job_error(job_id: str, exc: Exception, secret_val: str, provider_hint: str = "") -> None:
+    now = time.time()
+    raw_msg = str(exc) or type(exc).__name__
+    safe_msg = _redact_secret(raw_msg, secret_val)
+    if raw_msg == "JOB_CANCELLED":
+        err_code = "E_CANCELLED"
+        err_msg = "Đã hủy phiên chấm theo yêu cầu."
+        final_status = "cancelled"
+    elif isinstance(exc, OCRLowConfidenceError):
+        err_code = "E004"
+        err_msg = safe_msg
+        final_status = "failed"
+    elif isinstance(exc, OCRApiError):
+        err_code = exc.error_code
+        err_msg = safe_msg
+        final_status = "failed"
+    elif _is_credits_402_error(safe_msg):
+        err_code = "E_CREDITS_402"
+        err_msg = _format_credits_402_hint(provider_hint or "openrouter")
+        final_status = "failed"
+    else:
+        err_code = "E006" if ("429" in safe_msg or "quota" in safe_msg.lower() or "rate" in safe_msg.lower()) else "E008"
+        err_msg = safe_msg
+        final_status = "failed"
+
+    with _STATELESS_GRADE_JOBS_LOCK:
+        job = _STATELESS_GRADE_JOBS.get(job_id)
+        if not job:
+            return
+        if final_status == "cancelled":
+            _STATELESS_GRADE_JOBS.pop(job_id, None)
+            return
+        job["status"] = "failed"
+        job["stage"] = "failed"
+        job["error_code"] = err_code
+        job["error_message"] = err_msg
+        job["detail"] = err_msg
+        job["completed_at"] = now
+
+
+async def bind_ai_request_context(request: Request):
+    """FastAPI dependency gắn AIRequestContext theo từng request (ContextVar, không bao giờ đụng global singletons)."""
+    raw_key = request.headers.get("x-user-ai-key") or ""
+    try:
+        cfg = parse_user_ai_headers(request.headers)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "E001", "message": _redact_secret(str(exc), raw_key)},
+        )
+    ctx = AIRequestContext(config=cfg)
+    token = set_ai_request_context(ctx)
+    try:
+        yield ctx
+    finally:
+        reset_ai_request_context(token)
+
+
+def _require_mobile_auth_rate_limit(request: Request) -> None:
+    if not check_mobile_auth_rate_limit(_client_ip(request)):
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "error_code": "E006",
+                "message": "Quá nhiều yêu cầu xác thực AI di động. Vui lòng thử lại sau 60 giây.",
+            },
+        )
+
+
+def _sanitize_excel_cell(val):
+    """Chống Excel Formula Injection (=, +, -, @, tab/CR) cho mọi ô chuỗi, giữ nguyên kiểu số."""
+    if isinstance(val, str):
+        stripped = val.lstrip(" \t\r\n")
+        if val.startswith(("=", "+", "-", "@", "\t", "\r")) or stripped.startswith(("=", "+", "-", "@")):
+            return f"'{val}"
+    return val
+
+
+def _sanitize_record_for_excel(rec: SubmissionGradingRecord) -> SubmissionGradingRecord:
+    clean = rec.model_copy(deep=True)
+    clean.submission_id = str(_sanitize_excel_cell(clean.submission_id))
+    clean.student_name = str(_sanitize_excel_cell(clean.student_name))
+    if clean.teacher_note is not None:
+        clean.teacher_note = str(_sanitize_excel_cell(clean.teacher_note))
+    for qr in clean.question_results:
+        qr.question_id = str(_sanitize_excel_cell(qr.question_id))
+        qr.teacher_summary_comment = str(_sanitize_excel_cell(qr.teacher_summary_comment))
+        for ce in (qr.criteria_evaluations or qr.criteria_evaluation):
+            ce.criterion_id = str(_sanitize_excel_cell(ce.criterion_id))
+            ce.name = str(_sanitize_excel_cell(ce.name))
+            ce.feedback = str(_sanitize_excel_cell(ce.feedback))
+    return clean
+
+
+def _build_custom_table_excel_bytes(title: str, columns: list[str], rows: list[list]) -> bytes:
+    """Tạo file .xlsx trực tiếp trên BytesIO cho sổ điểm tùy biến cục bộ (0 disk, 0 SQLite, chống formula injection)."""
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    safe_sheet = re.sub(r"[:\\/?*\[\]]+", "_", (title or "Bang_Diem").strip())[:31] or "Bang_Diem"
+    ws.title = safe_sheet
+
+    header_fill = PatternFill(start_color="4F46E5", end_color="4F46E5", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    header_font = Font(name="Arial", size=11, bold=True, color="FFFFFF")
+    normal_font = Font(name="Arial", size=10)
+    thin_border = Border(
+        left=Side(style="thin", color="CBD5E1"),
+        right=Side(style="thin", color="CBD5E1"),
+        top=Side(style="thin", color="CBD5E1"),
+        bottom=Side(style="thin", color="CBD5E1"),
+    )
+
+    safe_cols = [_sanitize_excel_cell(str(c)) for c in columns]
+    ws.append(safe_cols)
+    for c_idx in range(1, len(safe_cols) + 1):
+        cell = ws.cell(row=1, column=c_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = thin_border
+
+    for r_idx, raw_row in enumerate(rows, start=2):
+        row_vals = list(raw_row) if isinstance(raw_row, (list, tuple)) else [raw_row]
+        safe_row = [_sanitize_excel_cell(v) for v in row_vals]
+        ws.append(safe_row)
+        for c_idx in range(1, max(len(safe_cols), len(safe_row)) + 1):
+            cell = ws.cell(row=r_idx, column=c_idx)
+            cell.font = normal_font
+            cell.border = thin_border
+            if r_idx % 2 == 1:
+                cell.fill = zebra_fill
+
+    for col in ws.columns:
+        max_len = max(len(str(cell.value or "")) for cell in col)
+        ws.column_dimensions[get_column_letter(col[0].column)].width = min(60, max(max_len + 3, 10))
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
 
 router = APIRouter()
 
@@ -585,6 +988,7 @@ async def generate_exam_rubric_from_files(
     total_points: float = Form(10.0),
     extra_notes: str = Form(""),
     save_immediately: bool = Form(True),
+    _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> ExamRubric:
     """Chụp / Tải lên ảnh hoặc PDF Đề thi (& Đáp án) -> AI trích xuất thành 1 Biểu điểm chuẩn cố định cho cả lớp."""
     files_data: list[tuple[str, bytes]] = []
@@ -593,6 +997,7 @@ async def generate_exam_rubric_from_files(
         _validate_upload_image_or_pdf(f, content)
         files_data.append((os.path.basename(f.filename or "exam.jpg"), content))
 
+    secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     try:
         rubric = await run_in_threadpool(
             extract_rubric_from_files,
@@ -603,9 +1008,12 @@ async def generate_exam_rubric_from_files(
             extra_notes=extra_notes,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail={"error_code": "E001", "message": str(exc)})
+        raise HTTPException(status_code=400, detail={"error_code": "E001", "message": _redact_secret(str(exc), secret_val)})
     except Exception as exc:
-        raise HTTPException(status_code=503, detail={"error_code": "E008", "message": f"Không thể trích xuất biểu điểm từ đề thi: {exc}"})
+        raise HTTPException(
+            status_code=503,
+            detail={"error_code": "E008", "message": f"Không thể trích xuất biểu điểm từ đề thi: {_redact_secret(str(exc), secret_val)}"},
+        )
 
     if save_immediately:
         db.save_exam(rubric)
@@ -614,8 +1022,12 @@ async def generate_exam_rubric_from_files(
 
 
 @router.post("/exams/generate-from-text", response_model=ExamRubric)
-def generate_exam_rubric_from_text(req: GenerateRubricTextRequest) -> ExamRubric:
+def generate_exam_rubric_from_text(
+    req: GenerateRubricTextRequest,
+    _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
+) -> ExamRubric:
     """Tạo Biểu điểm chuẩn cố định từ văn bản Đề thi / Đáp án do giáo viên dán vào."""
+    secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     try:
         rubric = extract_rubric_from_text(
             exam_text=req.exam_text,
@@ -624,9 +1036,12 @@ def generate_exam_rubric_from_text(req: GenerateRubricTextRequest) -> ExamRubric
             total_points=req.total_points,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail={"error_code": "E001", "message": str(exc)})
+        raise HTTPException(status_code=400, detail={"error_code": "E001", "message": _redact_secret(str(exc), secret_val)})
     except Exception as exc:
-        raise HTTPException(status_code=503, detail={"error_code": "E008", "message": f"Không thể tạo biểu điểm từ văn bản: {exc}"})
+        raise HTTPException(
+            status_code=503,
+            detail={"error_code": "E008", "message": f"Không thể tạo biểu điểm từ văn bản: {_redact_secret(str(exc), secret_val)}"},
+        )
 
     if req.save_immediately:
         db.save_exam(rubric)
@@ -653,7 +1068,16 @@ def list_submissions(
     return db.list_submissions(exam_id=exam_id, status=status, limit=limit)
 
 
-def _resolve_rubric(exam_id: str) -> ExamRubric:
+def _resolve_rubric(exam_id: str, rubric_json: str = "") -> ExamRubric:
+    raw_rj = (rubric_json or "").strip()
+    if raw_rj:
+        try:
+            return ExamRubric.model_validate_json(raw_rj)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"error_code": "E001", "message": f"rubric_json không hợp lệ: {exc}"},
+            )
     exam_id_norm = (exam_id or "").strip()
     if not exam_id_norm or exam_id_norm == "AUTO":
         return get_auto_rubric()
@@ -668,11 +1092,16 @@ async def grade_submission(
     file: UploadFile = File(...),
     exam_id: str = Form("AUTO"),
     student_name: str = Form("Học sinh ẩn danh"),
+    persist: bool = Form(True),
+    rubric_json: str = Form(""),
+    _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> SubmissionGradingRecord:
-    """Tải lên 1 ảnh bài thi và chạy qua Pipeline AI tự động."""
+    """Tải lên 1 ảnh bài thi và chạy qua Pipeline AI tự động (hỗ trợ persist=false không ghi đĩa/SQLite)."""
     image_bytes = await file.read()
     _validate_upload_image_or_pdf(file, image_bytes)
-    rubric = _resolve_rubric(exam_id)
+    rubric = _resolve_rubric(exam_id, rubric_json)
+    page_name = os.path.basename(file.filename or "p01.jpg")
+    secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
 
     try:
         record = await run_in_threadpool(
@@ -680,16 +1109,20 @@ async def grade_submission(
             image_bytes=image_bytes,
             rubric=rubric,
             student_name=student_name,
+            persist=persist,
+            page_filenames=[page_name],
         )
     except OCRLowConfidenceError as exc:
-        raise HTTPException(status_code=422, detail={"error_code": "E004", "message": str(exc)})
+        raise HTTPException(status_code=422, detail={"error_code": "E004", "message": _redact_secret(str(exc), secret_val)})
     except OCRApiError as exc:
-        print(f"[Grade OCRApiError] {exc}")
-        http_status = 429 if exc.error_code == "E006" else 503
-        raise HTTPException(status_code=http_status, detail={"error_code": exc.error_code, "message": str(exc)})
+        safe_msg = _redact_secret(str(exc), secret_val)
+        print(f"[Grade OCRApiError] {safe_msg}")
+        http_status = 402 if exc.error_code == "E_CREDITS_402" else (429 if exc.error_code == "E006" else 503)
+        raise HTTPException(status_code=http_status, detail={"error_code": exc.error_code, "message": safe_msg})
 
-    db.save_submission(record)
-    SUBMISSION_DB[record.submission_id] = record
+    if persist:
+        db.save_submission(record)
+        SUBMISSION_DB[record.submission_id] = record
     return record
 
 
@@ -698,8 +1131,11 @@ async def grade_multipage_submission(
     files: list[UploadFile] = File(...),
     exam_id: str = Form("AUTO"),
     student_name: str = Form("Học sinh ẩn danh"),
+    persist: bool = Form(True),
+    rubric_json: str = Form(""),
+    _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> SubmissionGradingRecord:
-    """Chấm 1 bài làm viết tay gồm nhiều trang chụp từ App (1..10 ảnh)."""
+    """Chấm 1 bài làm viết tay gồm nhiều trang chụp từ App (1..10 ảnh; hỗ trợ persist=false stateless)."""
     if not files:
         raise HTTPException(
             status_code=400,
@@ -712,12 +1148,15 @@ async def grade_multipage_submission(
         )
 
     pages_bytes: list[bytes] = []
-    for f in files:
+    page_filenames: list[str] = []
+    for idx, f in enumerate(files, start=1):
         data = await f.read()
         _validate_upload_image_or_pdf(f, data)
         pages_bytes.append(data)
+        page_filenames.append(os.path.basename(f.filename or f"p{idx:02d}.jpg"))
 
-    rubric = _resolve_rubric(exam_id)
+    rubric = _resolve_rubric(exam_id, rubric_json)
+    secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
 
     try:
         record = await run_in_threadpool(
@@ -725,16 +1164,20 @@ async def grade_multipage_submission(
             pages_bytes=pages_bytes,
             rubric=rubric,
             student_name=student_name,
+            persist=persist,
+            page_filenames=page_filenames,
         )
     except OCRLowConfidenceError as exc:
-        raise HTTPException(status_code=422, detail={"error_code": "E004", "message": str(exc)})
+        raise HTTPException(status_code=422, detail={"error_code": "E004", "message": _redact_secret(str(exc), secret_val)})
     except OCRApiError as exc:
-        print(f"[Grade OCRApiError] {exc}")
-        http_status = 429 if exc.error_code == "E006" else 503
-        raise HTTPException(status_code=http_status, detail={"error_code": exc.error_code, "message": str(exc)})
+        safe_msg = _redact_secret(str(exc), secret_val)
+        print(f"[Grade OCRApiError] {safe_msg}")
+        http_status = 402 if exc.error_code == "E_CREDITS_402" else (429 if exc.error_code == "E006" else 503)
+        raise HTTPException(status_code=http_status, detail={"error_code": exc.error_code, "message": safe_msg})
 
-    db.save_submission(record)
-    SUBMISSION_DB[record.submission_id] = record
+    if persist:
+        db.save_submission(record)
+        SUBMISSION_DB[record.submission_id] = record
     return record
 
 
@@ -743,6 +1186,9 @@ async def grade_folder_upload(
     files: list[UploadFile] = File(...),
     exam_id: str = Form("AUTO"),
     student_name: str = Form("Học sinh ẩn danh"),
+    persist: bool = Form(True),
+    rubric_json: str = Form(""),
+    _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> SubmissionGradingRecord:
     """
     Chế độ A (Upload từ Web UI): Nhận cả Folder ảnh bài làm lộn xộn của 1 học sinh,
@@ -774,23 +1220,27 @@ async def grade_folder_upload(
             detail={"error_code": "E001", "message": "Một folder học sinh hỗ trợ tối đa 30 ảnh."},
         )
 
-    rubric = _resolve_rubric(exam_id)
+    rubric = _resolve_rubric(exam_id, rubric_json)
+    secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     try:
         record = await run_in_threadpool(
             grade_student_folder,
             files_data=files_data,
             rubric=rubric,
             student_name=student_name,
+            persist=persist,
         )
     except OCRLowConfidenceError as exc:
-        raise HTTPException(status_code=422, detail={"error_code": "E004", "message": str(exc)})
+        raise HTTPException(status_code=422, detail={"error_code": "E004", "message": _redact_secret(str(exc), secret_val)})
     except OCRApiError as exc:
-        print(f"[Folder Grade OCRApiError] {exc}")
-        http_status = 429 if exc.error_code == "E006" else 503
-        raise HTTPException(status_code=http_status, detail={"error_code": exc.error_code, "message": str(exc)})
+        safe_msg = _redact_secret(str(exc), secret_val)
+        print(f"[Folder Grade OCRApiError] {safe_msg}")
+        http_status = 402 if exc.error_code == "E_CREDITS_402" else (429 if exc.error_code == "E006" else 503)
+        raise HTTPException(status_code=http_status, detail={"error_code": exc.error_code, "message": safe_msg})
 
-    db.save_submission(record)
-    SUBMISSION_DB[record.submission_id] = record
+    if persist:
+        db.save_submission(record)
+        SUBMISSION_DB[record.submission_id] = record
     return record
 
 
@@ -832,11 +1282,14 @@ def grade_folder_path(
 async def grade_folder_smart_upload(
     files: list[UploadFile] = File(...),
     exam_id: str = Form("AUTO"),
+    persist: bool = Form(True),
+    rubric_json: str = Form(""),
+    _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> SmartFolderBatchResult:
     """
-    Chế độ Thông Minh (v0.3.0 — Upload Folder):
+    Chế độ Thông Minh (v0.3.0 / v1.3.0 Stateless):
     Quét toàn bộ ảnh trong folder, tự xoay ảnh ngang 90°/180°/270°, tự động tách
-    nhiều học sinh thành từng thư mục con HS_01/, HS_02/... + xuất 00_BANG_DIEM_CA_LOP.xlsx.
+    nhiều học sinh thành từng nhóm riêng (khi persist=false: 0 ghi đĩa/SQLite).
     """
     files_data: list[tuple[str, bytes]] = []
     for f in files:
@@ -864,24 +1317,244 @@ async def grade_folder_smart_upload(
             detail={"error_code": "E001", "message": "Một lần xử lý hỗ trợ tối đa 50 ảnh."},
         )
 
-    rubric = _resolve_rubric(exam_id)
+    rubric = _resolve_rubric(exam_id, rubric_json)
+    secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     try:
         batch_res = await run_in_threadpool(
             grade_smart_folder_multistudent,
             files_data=files_data,
             rubric=rubric,
+            persist=persist,
         )
     except OCRLowConfidenceError as exc:
-        raise HTTPException(status_code=422, detail={"error_code": "E004", "message": str(exc)})
+        raise HTTPException(status_code=422, detail={"error_code": "E004", "message": _redact_secret(str(exc), secret_val)})
     except OCRApiError as exc:
-        print(f"[Smart Folder OCRApiError] {exc}")
-        http_status = 429 if exc.error_code == "E006" else 503
-        raise HTTPException(status_code=http_status, detail={"error_code": exc.error_code, "message": str(exc)})
+        safe_msg = _redact_secret(str(exc), secret_val)
+        print(f"[Smart Folder OCRApiError] {safe_msg}")
+        http_status = 402 if exc.error_code == "E_CREDITS_402" else (429 if exc.error_code == "E006" else 503)
+        raise HTTPException(status_code=http_status, detail={"error_code": exc.error_code, "message": safe_msg})
 
-    for rec in batch_res.students:
-        db.save_submission(rec)
-        SUBMISSION_DB[rec.submission_id] = rec
+    if persist:
+        for rec in batch_res.students:
+            db.save_submission(rec)
+            SUBMISSION_DB[rec.submission_id] = rec
     return batch_res
+
+
+# --- v1.3.1 Stateless RAM Async Grading Jobs (ZERO SQLite, ZERO disk) ---
+@router.post("/submissions/grade-multipage-async", status_code=202)
+async def grade_multipage_submission_async(
+    files: list[UploadFile] = File(...),
+    exam_id: str = Form("AUTO"),
+    student_name: str = Form("Học sinh ẩn danh"),
+    persist: bool = Form(False),
+    rubric_json: str = Form(""),
+    _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
+):
+    """
+    Khởi chạy phiên chấm đa trang bất đồng bộ trên RAM (HTTP 202 — 0 SQLite, 0 đĩa):
+    - Đọc toàn bộ ảnh & sao chép `contextvars.copy_context()` TRƯỚC KHI trả về 202 (an toàn chuyển tab/Zalo/khóa màn hình).
+    - Trả về `{job_id, job_secret}` để poll tiến trình + ETA và `/claim` nhận kết quả một lần.
+    """
+    if not files:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "E001", "message": "Vui lòng chụp hoặc chọn ít nhất 1 trang bài làm."},
+        )
+    if len(files) > 10:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "E001", "message": "Một bài nộp hỗ trợ tối đa 10 trang ảnh."},
+        )
+
+    pages_bytes: list[bytes] = []
+    page_filenames: list[str] = []
+    for idx, f in enumerate(files, start=1):
+        data = await f.read()
+        _validate_upload_image_or_pdf(f, data)
+        pages_bytes.append(data)
+        page_filenames.append(os.path.basename(f.filename or f"p{idx:02d}.jpg"))
+
+    rubric = _resolve_rubric(exam_id, rubric_json)
+    secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
+    provider_hint = _ai_ctx.config.provider if _ai_ctx.config else ""
+    worker_ctx = contextvars.copy_context()
+
+    job_id, _, cancel_ev, init_payload = _register_stateless_grade_job("single", len(pages_bytes))
+
+    def _run_single_job() -> None:
+        try:
+            _update_stateless_job_progress(job_id, "preprocess", 5, f"Đang tiền xử lý {len(pages_bytes)} trang ảnh...", 0, len(pages_bytes))
+            record = grading_pipeline.process_multipage_submission(
+                pages_bytes=pages_bytes,
+                rubric=rubric,
+                student_name=student_name,
+                persist=False,
+                page_filenames=page_filenames,
+                progress_callback=lambda st, pct, det, done_p, tot_p: _update_stateless_job_progress(
+                    job_id, st, pct, det, done_p, tot_p
+                ),
+                cancel_event=cancel_ev,
+            )
+            _finish_stateless_job_success(job_id, record.model_dump(mode="json"))
+        except Exception as exc:
+            _finish_stateless_job_error(job_id, exc, secret_val, provider_hint)
+        finally:
+            pages_bytes.clear()
+
+    _STATELESS_GRADE_EXECUTOR.submit(worker_ctx.run, _run_single_job)
+    return JSONResponse(status_code=202, content=init_payload, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/submissions/grade-folder-smart-upload-async", status_code=202)
+async def grade_folder_smart_upload_async(
+    files: list[UploadFile] = File(...),
+    exam_id: str = Form("AUTO"),
+    persist: bool = Form(False),
+    rubric_json: str = Form(""),
+    _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
+):
+    """
+    Khởi chạy phiên chấm Cả lớp (tự tách nhiều học sinh) bất đồng bộ trên RAM (HTTP 202 — 0 SQLite, 0 đĩa).
+    Giữ tên route chứa `grade-folder-smart-upload` để tương thích tuyệt đối hợp đồng mobile PWA.
+    """
+    files_data: list[tuple[str, bytes]] = []
+    for f in files:
+        fname = os.path.basename(f.filename or "image.jpg")
+        if not fname.lower().endswith(ALLOWED_IMAGE_EXTS):
+            continue
+        raw = await f.read()
+        if len(raw) == 0:
+            continue
+        if len(raw) > 50 * 1024 * 1024:
+            raise HTTPException(
+                status_code=413,
+                detail={"error_code": "E003", "message": f"File {fname} vượt quá giới hạn 50MB."},
+            )
+        files_data.append((fname, raw))
+
+    if not files_data:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "E001", "message": "Folder tải lên không chứa file ảnh hợp lệ (.jpg, .png, .webp)."},
+        )
+    if len(files_data) > 50:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "E001", "message": "Một lần xử lý hỗ trợ tối đa 50 ảnh."},
+        )
+
+    rubric = _resolve_rubric(exam_id, rubric_json)
+    secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
+    provider_hint = _ai_ctx.config.provider if _ai_ctx.config else ""
+    worker_ctx = contextvars.copy_context()
+
+    job_id, _, cancel_ev, init_payload = _register_stateless_grade_job("class", len(files_data))
+
+    def _run_class_job() -> None:
+        try:
+            _update_stateless_job_progress(job_id, "preprocess", 5, f"Đang tiền xử lý {len(files_data)} ảnh cả lớp...", 0, len(files_data))
+            batch_res = grade_smart_folder_multistudent(
+                files_data=files_data,
+                rubric=rubric,
+                persist=False,
+                progress_callback=lambda st, pct, det, done_p, tot_p: _update_stateless_job_progress(
+                    job_id, st, pct, det, done_p, tot_p
+                ),
+                cancel_event=cancel_ev,
+            )
+            _finish_stateless_job_success(job_id, batch_res.model_dump(mode="json"))
+        except Exception as exc:
+            _finish_stateless_job_error(job_id, exc, secret_val, provider_hint)
+        finally:
+            files_data.clear()
+
+    _STATELESS_GRADE_EXECUTOR.submit(worker_ctx.run, _run_class_job)
+    return JSONResponse(status_code=202, content=init_payload, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/submissions/jobs/{job_id}")
+def get_stateless_grade_job_status(
+    job_id: str,
+    x_job_secret: str | None = Header(default=None, alias="X-Job-Secret"),
+):
+    """Kiểm tra tiến trình & ETA phiên chấm RAM bất đồng bộ (xác thực qua header X-Job-Secret)."""
+    _validate_safe_id(job_id, "Mã phiên chấm")
+    now = time.time()
+    with _STATELESS_GRADE_JOBS_LOCK:
+        _prune_stateless_grade_jobs_locked(now)
+        job = _verify_job_secret_locked(job_id, x_job_secret or "")
+        payload = _format_job_status_payload(job, now)
+    return JSONResponse(status_code=200, content=payload, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/submissions/jobs/{job_id}/claim")
+def claim_stateless_grade_job(
+    job_id: str,
+    req: StatelessJobClaimRequest,
+    x_job_secret: str | None = Header(default=None, alias="X-Job-Secret"),
+):
+    """
+    Nhận kết quả phiên chấm RAM bất đồng bộ (1 lần duy nhất, tự xóa khỏi RAM sau khi claim):
+    - Đang chạy (`queued`/`running`): trả HTTP 202 (KHÔNG xóa slot).
+    - Hoàn tất / Lỗi: trả HTTP 200 kèm kết quả (hoặc mã lỗi đã redact) và xóa ngay khỏi RAM + `Cache-Control: no-store`.
+    """
+    _validate_safe_id(job_id, "Mã phiên chấm")
+    provided = (req.job_secret or x_job_secret or "").strip()
+    now = time.time()
+    with _STATELESS_GRADE_JOBS_LOCK:
+        _prune_stateless_grade_jobs_locked(now)
+        job = _verify_job_secret_locked(job_id, provided)
+        if job["status"] in ("queued", "running"):
+            payload = _format_job_status_payload(job, now)
+            return JSONResponse(status_code=202, content=payload, headers={"Cache-Control": "no-store"})
+        popped = _STATELESS_GRADE_JOBS.pop(job_id)
+
+    if popped["status"] == "completed":
+        return JSONResponse(
+            status_code=200,
+            content={
+                "job_id": job_id,
+                "status": "completed",
+                "mode": popped["mode"],
+                "result": popped["result"],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "job_id": job_id,
+            "status": "failed",
+            "mode": popped["mode"],
+            "error_code": popped["error_code"],
+            "message": popped["error_message"],
+            "error": popped["error_message"],
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.delete("/submissions/jobs/{job_id}")
+def cancel_stateless_grade_job(
+    job_id: str,
+    x_job_secret: str | None = Header(default=None, alias="X-Job-Secret"),
+):
+    """Hủy phiên chấm RAM bất đồng bộ và giải phóng ngay slot bộ nhớ."""
+    _validate_safe_id(job_id, "Mã phiên chấm")
+    now = time.time()
+    with _STATELESS_GRADE_JOBS_LOCK:
+        _prune_stateless_grade_jobs_locked(now)
+        job = _verify_job_secret_locked(job_id, x_job_secret or "")
+        ev = job.get("cancel_event")
+        if ev is not None:
+            ev.set()
+        _STATELESS_GRADE_JOBS.pop(job_id, None)
+    return JSONResponse(
+        status_code=200,
+        content={"status": "cancelled", "job_id": job_id},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/submissions/grade-folder-smart-path", response_model=SmartFolderBatchResult)
@@ -1451,6 +2124,92 @@ def get_batch_job_status(job_id: str) -> dict:
 
 
 # --- Excel Export ---
+@router.post("/exports/excel-stateless")
+def export_stateless_excel(req: StatelessExcelExportRequest):
+    """
+    Xuất file Excel (.xlsx) hoàn toàn stateless trên RAM (`BytesIO` + `openpyxl`, 0 đĩa, 0 SQLite).
+    Hỗ trợ đồng thời 2 cấu trúc:
+    1. `{exam_id?, format_type?, title?, records: [...]}` (tối đa 200 bài nộp)
+    2. `{title?, columns: [...], rows: [[...]]}` (tối đa 500 dòng x 50 cột, chống formula injection `'=`, `'+`, `'-`, `'@`)
+    """
+    if req.records:
+        if len(req.records) > 200:
+            raise HTTPException(
+                status_code=400,
+                detail={"error_code": "E001", "message": "Xuất Excel stateless hỗ trợ tối đa 200 bài thi mỗi lần."},
+            )
+        parsed_records: list[SubmissionGradingRecord] = []
+        for idx, raw_rec in enumerate(req.records, start=1):
+            if not isinstance(raw_rec, dict):
+                continue
+            item = dict(raw_rec)
+            item.setdefault("submission_id", f"local_{idx:03d}")
+            item.setdefault("exam_id", req.exam_id or "AUTO")
+            item.setdefault("status", SubmissionStatus.GRADED_DRAFT.value)
+            try:
+                rec_obj = SubmissionGradingRecord.model_validate(item)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error_code": "E001", "message": f"Bản ghi thứ {idx} không hợp lệ: {exc}"},
+                )
+            parsed_records.append(_sanitize_record_for_excel(rec_obj))
+
+        if not parsed_records:
+            raise HTTPException(
+                status_code=400,
+                detail={"error_code": "E001", "message": "Danh sách records trống."},
+            )
+        fmt = (req.format_type or "standard").strip().lower()
+        if fmt not in ("standard", "vnedu", "smas"):
+            fmt = "standard"
+        excel_bytes = export_to_excel(exam_id=req.exam_id or "AUTO", records=parsed_records, format_type=fmt)
+        base_slug = re.sub(r"[^0-9A-Za-z._-]+", "_", (req.title or req.exam_id or "EduMark").strip())[:48] or "EduMark"
+        filename = f"Bang_Diem_{base_slug}_{fmt}.xlsx"
+        return Response(
+            content=excel_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f"attachment; filename={filename}",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    if req.columns:
+        if len(req.columns) > 50:
+            raise HTTPException(
+                status_code=400,
+                detail={"error_code": "E001", "message": "Bảng điểm tùy biến hỗ trợ tối đa 50 cột."},
+            )
+        if len(req.rows) > 500:
+            raise HTTPException(
+                status_code=400,
+                detail={"error_code": "E001", "message": "Bảng điểm tùy biến hỗ trợ tối đa 500 dòng."},
+            )
+        for row in req.rows:
+            if isinstance(row, (list, tuple)) and len(row) > 50:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error_code": "E001", "message": "Mỗi dòng bảng điểm tùy biến tối đa 50 cột."},
+                )
+        excel_bytes = _build_custom_table_excel_bytes(req.title or "Bang_Diem", req.columns, req.rows)
+        base_slug = re.sub(r"[^0-9A-Za-z._-]+", "_", (req.title or "SoDiem_Local").strip())[:48] or "SoDiem_Local"
+        filename = f"{base_slug}.xlsx"
+        return Response(
+            content=excel_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f"attachment; filename={filename}",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    raise HTTPException(
+        status_code=400,
+        detail={"error_code": "E001", "message": "Cần cung cấp danh sách records hoặc columns/rows để xuất Excel."},
+    )
+
+
 @router.get("/exports/excel/{exam_id}")
 def export_exam_results_excel(
     exam_id: str,
@@ -1782,7 +2541,42 @@ def api_openrouter_oauth_callback(
     code: str = Query(default=""),
     state: str = Query(default=""),
     error: str = Query(default=""),
-) -> HTMLResponse:
+):
+    # v1.3.0: Kiểm tra RAM stateless mobile OAuth state TRƯỚC (kể cả khi có ?error=) -> 0 ghi SQLite!
+    if state and has_stateless_oauth_state(state, provider="openrouter"):
+        if error:
+            pop_stateless_oauth_state(state, provider="openrouter")
+            safe_err = quote(_redact_secret(f"OpenRouter từ chối: {error}")[:180], safe="")
+            return RedirectResponse(
+                url=f"/app?tab=account#oauth_error={safe_err}",
+                status_code=302,
+                headers={"Cache-Control": "no-store"},
+            )
+        if not code:
+            pop_stateless_oauth_state(state, provider="openrouter")
+            safe_err = quote("Thiếu mã xác thực (code) từ OpenRouter.", safe="")
+            return RedirectResponse(
+                url=f"/app?tab=account#oauth_error={safe_err}",
+                status_code=302,
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            res = complete_stateless_mobile_oauth(provider="openrouter", code=code, state=state)
+            if res is not None:
+                flow_id, prov = res
+                return RedirectResponse(
+                    url=f"/app?tab=account#oauth_flow={quote(flow_id, safe='')}&provider={quote(prov, safe='')}",
+                    status_code=302,
+                    headers={"Cache-Control": "no-store"},
+                )
+        except ValueError as exc:
+            safe_err = quote(_redact_secret(str(exc))[:180], safe="")
+            return RedirectResponse(
+                url=f"/app?tab=account#oauth_error={safe_err}",
+                status_code=302,
+                headers={"Cache-Control": "no-store"},
+            )
+
     if error:
         db.log_provider_auth_event(
             provider="openrouter",
@@ -1807,7 +2601,42 @@ def api_gemini_oauth_callback(
     code: str = Query(default=""),
     state: str = Query(default=""),
     error: str = Query(default=""),
-) -> HTMLResponse:
+):
+    # v1.3.0: Kiểm tra RAM stateless mobile OAuth state TRƯỚC (kể cả khi có ?error=) -> 0 ghi SQLite!
+    if state and has_stateless_oauth_state(state, provider="gemini"):
+        if error:
+            pop_stateless_oauth_state(state, provider="gemini")
+            safe_err = quote(_redact_secret(f"Google OAuth từ chối: {error}")[:180], safe="")
+            return RedirectResponse(
+                url=f"/app?tab=account#oauth_error={safe_err}",
+                status_code=302,
+                headers={"Cache-Control": "no-store"},
+            )
+        if not code:
+            pop_stateless_oauth_state(state, provider="gemini")
+            safe_err = quote("Thiếu mã xác thực (code) từ Google.", safe="")
+            return RedirectResponse(
+                url=f"/app?tab=account#oauth_error={safe_err}",
+                status_code=302,
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            res = complete_stateless_mobile_oauth(provider="gemini", code=code, state=state)
+            if res is not None:
+                flow_id, prov = res
+                return RedirectResponse(
+                    url=f"/app?tab=account#oauth_flow={quote(flow_id, safe='')}&provider={quote(prov, safe='')}",
+                    status_code=302,
+                    headers={"Cache-Control": "no-store"},
+                )
+        except ValueError as exc:
+            safe_err = quote(_redact_secret(str(exc))[:180], safe="")
+            return RedirectResponse(
+                url=f"/app?tab=account#oauth_error={safe_err}",
+                status_code=302,
+                headers={"Cache-Control": "no-store"},
+            )
+
     if error:
         db.log_provider_auth_event(
             provider="gemini",
@@ -1824,6 +2653,74 @@ def api_gemini_oauth_callback(
         return _oauth_popup_html(True, "gemini", account=acct)
     except ValueError as exc:
         return _oauth_popup_html(False, "gemini", error=str(exc))
+
+
+# --- Stateless Dual-Secret Mobile OAuth, Test & Refresh (v1.3.0 — ZERO SQLite) ---
+@router.post("/auth/mobile/oauth/start")
+def api_mobile_oauth_start(req: MobileOAuthStartRequest, request: Request):
+    _require_mobile_auth_rate_limit(request)
+    try:
+        data = start_stateless_mobile_oauth(
+            provider=req.provider,
+            base_origin=_resolve_public_origin(request),
+            vision_model=req.vision_model,
+            reasoning_model=req.reasoning_model,
+        )
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"error_code": "E001", "message": _redact_secret(str(exc))})
+
+
+@router.post("/auth/mobile/oauth/claim")
+def api_mobile_oauth_claim(req: MobileOAuthClaimRequest, request: Request):
+    _require_mobile_auth_rate_limit(request)
+    status_code, payload = claim_stateless_mobile_oauth(req.flow_id, req.claim_secret)
+    if status_code != 200:
+        return JSONResponse(
+            status_code=status_code,
+            content={"detail": payload},
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        status_code=200,
+        content=payload,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/auth/mobile/test")
+def api_mobile_provider_test(req: MobileProviderTestRequest, request: Request):
+    _require_mobile_auth_rate_limit(request)
+    eff_secret = req.access_token or req.api_key
+    try:
+        res = test_stateless_mobile_provider(
+            provider=req.provider,
+            auth_type=req.auth_type,
+            api_key=req.api_key,
+            access_token=req.access_token,
+            base_url=req.base_url,
+            vision_model=req.vision_model,
+            reasoning_model=req.reasoning_model,
+        )
+        return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "E001", "message": _redact_secret(str(exc), eff_secret)},
+        )
+
+
+@router.post("/auth/mobile/refresh")
+def api_mobile_oauth_refresh(req: MobileOAuthRefreshRequest, request: Request):
+    _require_mobile_auth_rate_limit(request)
+    try:
+        res = refresh_stateless_google_oauth(req.refresh_token)
+        return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "E001", "message": _redact_secret(str(exc), req.refresh_token)},
+        )
 
 
 @router.get("/auth/providers/logs")

@@ -13,7 +13,7 @@ from backend.app.api.manage_routes import manage_router
 from backend.app.api.routes import router as api_router
 from backend.app.services.access_control import evaluate_access
 from backend.app.services.app_distributor import ICON_SIZES, ensure_pwa_icons
-from backend.app.services.provider_auth import sync_active_provider_to_runtime
+from backend.app.services.provider_auth import _redact_secret, sync_active_provider_to_runtime
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -66,8 +66,9 @@ def _should_check_access_guard(path: str, method: str) -> bool:
 @app.exception_handler(Exception)
 async def global_json_exception_handler(request: Request, exc: Exception):
     traceback.print_exc()
+    raw_user_key = request.headers.get("x-user-ai-key") or ""
     msg = (
-        f"Lỗi xử lý nội bộ ({type(exc).__name__}): {exc}"
+        _redact_secret(f"Lỗi xử lý nội bộ ({type(exc).__name__}): {exc}", raw_user_key)
         if settings.ENVIRONMENT == "local"
         else "Lỗi xử lý nội bộ. Vui lòng thử lại sau."
     )
@@ -213,7 +214,10 @@ def serve_install_page() -> FileResponse:
 def serve_mobile_app() -> FileResponse:
     mobile_file = os.path.join(static_dir, "mobile.html")
     if os.path.exists(mobile_file):
-        return FileResponse(mobile_file)
+        return FileResponse(
+            mobile_file,
+            headers={"Cache-Control": "no-cache, must-revalidate"},
+        )
     return serve_index()
 
 

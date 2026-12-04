@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import contextvars
 from dataclasses import dataclass, field
 import hashlib
 import io
@@ -11,6 +12,7 @@ import time
 import uuid
 import zipfile
 from datetime import datetime, timezone
+from typing import Callable
 from PIL import Image
 
 from backend.app.core.cache import cache, compute_image_hash
@@ -22,14 +24,23 @@ from backend.app.models.schemas import (
     FolderReassemblyReport,
     GradingTelemetry,
     ImageQualityReport,
+    LineType,
     MathVerificationSummary,
     QuestionGradingResult,
     SmartFolderBatchResult,
     SubmissionGradingRecord,
     SubmissionStatus,
 )
-from backend.app.services.agent1_ocr import vision_agent
-from backend.app.services.agent2_grader import fit_result_to_max, reasoning_agent
+from backend.app.services.agent1_ocr import (
+    is_blank_or_default_student_name,
+    prepare_oriented_page_bytes,
+    vision_agent,
+)
+from backend.app.services.agent2_grader import (
+    build_concise_overall_comment,
+    fit_result_to_max,
+    reasoning_agent,
+)
 from backend.app.services.batch import export_to_excel
 from backend.app.services.folder_reassembler import (
     _slugify_vi,
@@ -38,8 +49,9 @@ from backend.app.services.folder_reassembler import (
     reassemble_extracted_questions,
 )
 from backend.app.services.math_verifier import verify_question_math
-from backend.app.services.pipeline import _estimate_cost_usd, _VND_PER_USD
+from backend.app.services.pipeline import _estimate_cost_usd, _VND_PER_USD, build_record_pages
 from backend.app.services.preprocessor import preprocessor
+from backend.app.services.provider_auth import get_ai_request_context
 
 
 @dataclass
@@ -211,41 +223,79 @@ def grade_smart_folder_multistudent(
     files_data: list[tuple[str, bytes]],
     rubric: ExamRubric,
     max_workers: int = 2,
+    persist: bool = True,
+    progress_callback: Callable[[str, int, str, int | None, int | None], None] | None = None,
+    cancel_event=None,
 ) -> SmartFolderBatchResult:
     """
-    Chế độ Thông Minh (v0.3.0):
+    Chế độ Thông Minh (v0.3.0 / v1.3.0 Stateless / v1.3.1 Progress):
     1. Tiền xử lý & OCR từng ảnh (đọc kèm hướng xoay 90°/180°/270°, hãng giấy, nét chữ, tên HS).
-    2. Tự động xoay thẳng đứng các ảnh chụp ngang/ngược và lưu lại lên đĩa.
+    2. Tự động xoay thẳng đứng các ảnh chụp ngang/ngược (chỉ lưu đĩa khi persist=True).
     3. Tự động phân cụm nhiều học sinh (`cluster_pages_into_students`) — CẤM gộp nhầm học sinh trùng câu!
     4. Với từng học sinh: sắp xếp đúng thứ tự Câu 1 -> 2 -> 3, kiểm chứng SymPy, chấm điểm riêng.
-    5. Xuất cây thư mục sạch tại `backend/data/outputs/class_<batch_id>/`:
-       - Mỗi học sinh 1 thư mục con riêng (`HS_01_.../`) chứa ảnh đã xoay thẳng & sắp thứ tự + `00_KET_QUA_CHAM.md`.
-       - File tổng hợp `00_BANG_DIEM_CA_LOP.xlsx` và `00_TONG_HOP_PHAN_LOAI.md`.
+    5. Khi persist=False: 0 file ghi vào uploads/outputs, 0 shared cache, giới hạn 2-pass OCR <= 1 câu/HS (bỏ qua nếu > 8 trang),
+       và trả về đầy đủ `page_files` + `pages` để Mobile đối soát thumbnail cục bộ 1-1.
     """
     if not files_data:
         raise ValueError("Danh sách ảnh trong folder không được rỗng.")
 
+    total_pages = len(files_data)
+
+    def _report(stage: str, pct: int, detail: str, done_pages: int | None = None) -> None:
+        if progress_callback is not None:
+            try:
+                progress_callback(stage, max(0, min(100, int(pct))), detail, done_pages, total_pages)
+            except Exception:
+                pass
+
+    def _check_cancelled() -> None:
+        if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+            raise RuntimeError("JOB_CANCELLED")
+
     t_total_start = time.perf_counter()
+    ctx = get_ai_request_context()
+    is_user_override = bool(ctx is not None and ctx.config is not None)
+    use_shared_cache = bool(persist and not is_user_override)
+
+    _check_cancelled()
+    _report("preprocess", 5, f"Đang tiền xử lý {total_pages} ảnh cả lớp...", 0)
+
     batch_id = f"class_{uuid.uuid4().hex[:8]}"
     is_live_key = vision_agent.is_live
     workers = max(1, min(max_workers, len(files_data)))
+    active_provider_label = (
+        ctx.config.provider
+        if (is_user_override and ctx is not None and ctx.config is not None)
+        else ((vision_agent.active_provider_name or vision_agent._active_provider()) if is_live_key else "mock")
+    )
 
     # --- BƯỚC 1: Tiền xử lý toàn bộ ảnh ---
     t_pre_start = time.perf_counter()
-    upload_dir = os.path.join(settings.UPLOAD_DIR, rubric.exam_id)
-    os.makedirs(upload_dir, exist_ok=True)
+    if persist:
+        upload_dir = os.path.join(settings.UPLOAD_DIR, rubric.exam_id)
+        os.makedirs(upload_dir, exist_ok=True)
 
     def _pre_one(idx_item: tuple[int, tuple[str, bytes]]):
         idx, (fname, raw_bytes) = idx_item
         proc_bytes, q_rep = preprocessor.process_image(raw_bytes)
-        safe_fn = re.sub(r"[^0-9a-zA-Z._-]", "_", fname)
-        saved_name = f"{batch_id}_p{idx}_{safe_fn}"
-        disk_path = storage.save_file(saved_name, proc_bytes, subfolder=rubric.exam_id)
+        if persist:
+            safe_fn = re.sub(r"[^0-9a-zA-Z._-]", "_", fname)
+            saved_name = f"{batch_id}_p{idx}_{safe_fn}"
+            disk_path = storage.save_file(saved_name, proc_bytes, subfolder=rubric.exam_id)
+        else:
+            saved_name = fname
+            disk_path = ""
         return idx, fname, raw_bytes, proc_bytes, saved_name, disk_path, q_rep
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        pre_items = list(pool.map(_pre_one, enumerate(files_data, start=1)))
+        pre_futures = [
+            pool.submit(contextvars.copy_context().run, _pre_one, item)
+            for item in enumerate(files_data, start=1)
+        ]
+        pre_items = [f.result() for f in pre_futures]
     preprocess_ms = int(round((time.perf_counter() - t_pre_start) * 1000))
+    _check_cancelled()
+    _report("ocr", 15, f"Đang đọc chữ viết tay (0/{total_pages} ảnh)...", 0)
 
     # --- BƯỚC 2: OCR song song có giãn nhịp + Tự xoay ảnh chụp ngang 90°/180°/270° ---
     t_ocr_start = time.perf_counter()
@@ -253,21 +303,24 @@ def grade_smart_folder_multistudent(
     def _ocr_one(item) -> PageProfile:
         idx, fname, raw_bytes, proc_bytes, saved_name, disk_path, q_rep = item
         img_hash = compute_image_hash(raw_bytes)
-        # Dùng key cache riêng v3 để có trường paper_brand_detected & orientation_deg
         cache_key = f"cache:ocr:v3:{'live' if is_live_key else 'mock'}:{img_hash}"
-        cached = cache.get(cache_key)
+        cached = cache.get(cache_key) if use_shared_cache else None
         if cached:
             qs = [ExtractedQuestion(**q) for q in cached]
             cache_hit = True
             usage = {"provider": "cache", "model": "cache", "input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "total_tokens": 0}
         else:
             if is_live_key and idx > 1:
-                time.sleep(0.4 * (idx % max(1, workers)))
+                time.sleep(0.4 * ((idx - 1) % max(1, workers)))
             qs, usage = vision_agent.extract_latex_with_usage(proc_bytes, applied_transforms=q_rep.applied_transforms)
-            cache.set(cache_key, [q.model_dump() for q in qs], ttl_seconds=86400)
+            if use_shared_cache:
+                cache.set(cache_key, [q.model_dump() for q in qs], ttl_seconds=86400)
             cache_hit = False
 
-        s_name = next((q.student_name_detected.strip() for q in qs if q.student_name_detected.strip()), "")
+        s_name = next(
+            (q.student_name_detected.strip() for q in qs if not is_blank_or_default_student_name(q.student_name_detected)),
+            "",
+        )
         s_cls = next((q.student_class_detected.strip() for q in qs if q.student_class_detected.strip()), "")
         p_brand = next((q.paper_brand_detected.strip() for q in qs if q.paper_brand_detected.strip()), "")
         hw_style = next((q.handwriting_style.strip() for q in qs if q.handwriting_style.strip()), "")
@@ -287,8 +340,9 @@ def grade_smart_folder_multistudent(
         elif orient in (90, 180, 270):
             try:
                 final_proc = _rotate_jpeg_cw(proc_bytes, orient)
-                with open(disk_path, "wb") as f:
-                    f.write(final_proc)
+                if persist and disk_path:
+                    with open(disk_path, "wb") as f:
+                        f.write(final_proc)
                 was_rotated = True
                 q_rep.applied_transforms.append(f"auto_rotated_{orient}deg_cw")
             except Exception:
@@ -313,20 +367,35 @@ def grade_smart_folder_multistudent(
             ocr_usage=usage,
         )
 
+    page_profiles: list[PageProfile] = []
+    ocr_done_count = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        page_profiles = list(pool.map(_ocr_one, pre_items))
+        ocr_futures = [
+            pool.submit(contextvars.copy_context().run, _ocr_one, item)
+            for item in pre_items
+        ]
+        for fut in as_completed(ocr_futures):
+            page_profiles.append(fut.result())
+            ocr_done_count += 1
+            pct = 15 + int(round(43 * (ocr_done_count / float(max(1, total_pages)))))
+            _report("ocr", pct, f"Đã đọc chữ viết tay ảnh {ocr_done_count}/{total_pages}...", ocr_done_count)
+    page_profiles.sort(key=lambda p: p.page_index)
     ocr_ms = int(round((time.perf_counter() - t_ocr_start) * 1000))
 
     rotated_images = [f"{p.filename} ({p.orientation_deg}°)" for p in page_profiles if p.was_rotated]
 
     # --- BƯỚC 3: Tự động phân cụm thành từng Học Sinh ---
+    _check_cancelled()
     student_clusters = cluster_pages_into_students(page_profiles)
+    _report("math_verify", 60, f"Đã phân tách thành {len(student_clusters)} học sinh; đang kiểm tra toán & chấm bài...", total_pages)
 
-    data_dir = os.path.dirname(os.path.abspath(settings.UPLOAD_DIR))
-    batch_out_root = os.path.join(data_dir, "outputs", batch_id)
-    os.makedirs(batch_out_root, exist_ok=True)
+    batch_out_root = ""
+    if persist:
+        data_dir = os.path.dirname(os.path.abspath(settings.UPLOAD_DIR))
+        batch_out_root = os.path.join(data_dir, "outputs", batch_id)
+        os.makedirs(batch_out_root, exist_ok=True)
 
-    # --- BƯỚC 4: Chấm riêng từng học sinh & Xuất từng thư mục con HS_01/, HS_02/... ---
+    # --- BƯỚC 4: Chấm riêng từng học sinh & Xuất từng thư mục con HS_01/, HS_02/... (khi persist=True) ---
     t_sympy_total = 0.0
     t_grade_total = 0.0
     student_records: list[SubmissionGradingRecord] = []
@@ -337,10 +406,35 @@ def grade_smart_folder_multistudent(
     total_grd_tot = 0
     last_grd_model = "rule-based"
 
+    # Giới hạn 2-pass OCR ở chế độ stateless: bỏ qua nếu > 8 trang, tối đa 1 câu/HS nếu <= 8 trang
+    max_reread_per_student = 0 if (not persist and len(files_data) > 8) else (1 if not persist else 2)
+
+    total_students_n = max(1, len(student_clusters))
     for s_idx, (s_label, cluster_reason, cl_pages) in enumerate(student_clusters, start=1):
+        _check_cancelled()
+        s_pct = 64 + int(round(28 * ((s_idx - 1) / float(total_students_n))))
+        _report("grading", s_pct, f"Đang chấm học sinh {s_idx}/{total_students_n} ({s_label})...", total_pages)
         sub_id = f"{batch_id}_hs{s_idx:02d}"
         per_file_qs = [(p.filename, p.questions) for p in cl_pages]
         reassembled_qs, reassembly_rep = reassemble_extracted_questions(per_file_qs)
+
+        detected_name = next((p.student_name for p in cl_pages if not is_blank_or_default_student_name(p.student_name)), "")
+        l3_ocr_in = l3_ocr_out = l3_ocr_th = l3_ocr_tot = 0
+        if not detected_name and is_live_key and cl_pages and (persist or len(files_data) <= 8):
+            l3_name, _, l3_usage = vision_agent.extract_student_name_from_header(
+                cl_pages[0].raw_bytes,
+                ocr_orientation_deg=cl_pages[0].orientation_deg,
+            )
+            if l3_name:
+                detected_name = l3_name
+                s_label = l3_name
+                if reassembled_qs:
+                    reassembled_qs[0].student_name_detected = l3_name
+            if l3_usage:
+                l3_ocr_in += int(l3_usage.get("input_tokens", 0) or 0)
+                l3_ocr_out += int(l3_usage.get("output_tokens", 0) or 0)
+                l3_ocr_th += int(l3_usage.get("thinking_tokens", 0) or 0)
+                l3_ocr_tot += int(l3_usage.get("total_tokens", 0) or 0)
 
         # SymPy kiểm chứng từng câu của học sinh này
         t_s0 = time.perf_counter()
@@ -384,23 +478,32 @@ def grade_smart_folder_multistudent(
         else:
             q_results, matched_rubric_map = reasoning_agent.grade_with_exam_rubric(reassembled_qs, rubric, mv_map=mv_map)
 
-        # Lưu usage lần chấm đầu
-        g_usage_first = dict(getattr(reasoning_agent, "last_usage", {}))
+        # Lưu usage lần chấm đầu (ưu tiên AIRequestContext chống race condition)
+        g_usage_first = (
+            ctx.snapshot_grader_usage()
+            if ctx is not None
+            else dict(getattr(reasoning_agent, "last_usage", {}))
+        )
         reread_grd_in = reread_grd_out = reread_grd_th = reread_grd_tot = 0
 
-        # --- BƯỚC 4b: 2-Pass Forensic OCR Re-Read (tối đa 2 câu nghi sai / học sinh khi dùng Live Key) ---
+        # --- BƯỚC 4b: 2-Pass Forensic OCR Re-Read (có giới hạn riêng cho persist=False) ---
         reread_ocr_in = reread_ocr_out = reread_ocr_th = reread_ocr_tot = 0
-        if is_live_key and q_results:
+        if is_live_key and q_results and max_reread_per_student > 0:
             page_by_fname = {p.filename: p for p in cl_pages}
             rq_by_id = {rq.question_id: rq for rq in rubric.questions} if is_fixed_rubric else {}
             reread_count = 0
             for q_idx, q_res in enumerate(q_results):
-                if reread_count >= 2:
+                if reread_count >= max_reread_per_student:
                     break
                 sq = matched_rubric_map.get(q_res.question_id) if is_fixed_rubric else next(
                     (q for q in reassembled_qs if q.question_id == q_res.question_id), None
                 )
                 if not sq or not sq.lines or not sq.source_files:
+                    continue
+                # Chỉ soi lại câu ĐƠN TRANG (chống ghi đè mất dòng câu trải dài nhiều trang)
+                distinct_files = {sf for sf in (sq.source_files or []) if sf}
+                distinct_pages = {l.page_no for l in sq.lines}
+                if len(distinct_files) > 1 or len(distinct_pages) > 1:
                     continue
                 q_mv = mv_map.get(sq.question_id)
                 has_issue = (
@@ -418,10 +521,19 @@ def grade_smart_folder_multistudent(
 
                 reread_count += 1
                 try:
+                    _report("forensic_pass2", min(95, 86 + s_idx), f"Đang soi lại ảnh gốc câu {q_res.question_id} ({s_label})...", total_pages)
                     expected_prompt = rq_by_id[q_res.question_id].question_text if q_res.question_id in rq_by_id else sq.question_text
                     prev_lines = [l.raw_text or l.latex for l in sq.lines]
+                    try:
+                        hi_bytes = prepare_oriented_page_bytes(
+                            src_page.raw_bytes,
+                            ocr_orientation_deg=src_page.orientation_deg,
+                            max_side=2400,
+                        )
+                    except Exception:
+                        hi_bytes = src_page.proc_bytes
                     updated_q, rr_usage = vision_agent.reread_question_from_image(
-                        image_bytes=src_page.proc_bytes,
+                        image_bytes=hi_bytes,
                         question_id=q_res.question_id,
                         expected_prompt=expected_prompt,
                         previous_lines=prev_lines,
@@ -432,13 +544,22 @@ def grade_smart_folder_multistudent(
                     reread_ocr_th += int(rr_usage.get("thinking_tokens", 0) or 0)
                     reread_ocr_tot += int(rr_usage.get("total_tokens", 0) or 0)
 
-                    if updated_q and updated_q.lines:
+                    if updated_q and updated_q.lines and len(updated_q.lines) >= max(1, len(sq.lines) // 2):
                         old_sig = re.sub(r"\s+", "", "".join(prev_lines))
                         new_sig = re.sub(r"\s+", "", "".join(l.raw_text or l.latex for l in updated_q.lines))
                         if new_sig and new_sig != old_sig:
-                            for nl in updated_q.lines:
-                                nl.source_file = sq.source_files[0]
-                            sq.lines = updated_q.lines
+                            orig_pno = sq.lines[0].page_no if sq.lines else 1
+                            sq.lines = [
+                                nl.model_copy(
+                                    update={
+                                        "line_index": li,
+                                        "line_no": li + 1,
+                                        "page_no": orig_pno,
+                                        "source_file": sq.source_files[0],
+                                    }
+                                )
+                                for li, nl in enumerate(updated_q.lines)
+                            ]
                             sq.ocr_warnings.append("2-pass OCR đã soi lại ảnh gốc và hiệu chỉnh nét chữ")
                             new_mv = verify_question_math(sq)
                             mv_map[sq.question_id] = new_mv
@@ -450,10 +571,12 @@ def grade_smart_folder_multistudent(
                             else:
                                 _, new_res = reasoning_agent.grade_auto_rubric(sq, math_verification=new_mv)
                                 new_res.question_id = q_res.question_id
-                                # v0.7.1: chấm lại đơn câu dùng thang 10 ⇒ QUY ĐỔI về thang gốc của câu, không chỉ gán đè max
-                                # (gán đè từng sinh ra 10/1đ, 7.5/3đ — planning/04_2026-11-27_grader-score-clamp)
                                 q_results[q_idx] = fit_result_to_max(new_res, q_res.total_points or q_res.max_score or None)
-                            rr_g = dict(getattr(reasoning_agent, "last_usage", {}))
+                            rr_g = (
+                                ctx.snapshot_grader_usage()
+                                if ctx is not None
+                                else dict(getattr(reasoning_agent, "last_usage", {}))
+                            )
                             reread_grd_in += int(rr_g.get("input_tokens", 0) or 0)
                             reread_grd_out += int(rr_g.get("output_tokens", 0) or 0)
                             reread_grd_th += int(rr_g.get("thinking_tokens", 0) or 0)
@@ -476,26 +599,32 @@ def grade_smart_folder_multistudent(
         if g_model != "rule-based":
             last_grd_model = g_model
 
-        s_ocr_in = sum(int(p.ocr_usage.get("input_tokens", 0) or 0) for p in cl_pages) + reread_ocr_in
-        s_ocr_out = sum(int(p.ocr_usage.get("output_tokens", 0) or 0) for p in cl_pages) + reread_ocr_out
-        s_ocr_th = sum(int(p.ocr_usage.get("thinking_tokens", 0) or 0) for p in cl_pages) + reread_ocr_th
-        s_ocr_tot = sum(int(p.ocr_usage.get("total_tokens", 0) or 0) for p in cl_pages) + reread_ocr_tot
+        s_ocr_in = sum(int(p.ocr_usage.get("input_tokens", 0) or 0) for p in cl_pages) + reread_ocr_in + l3_ocr_in
+        s_ocr_out = sum(int(p.ocr_usage.get("output_tokens", 0) or 0) for p in cl_pages) + reread_ocr_out + l3_ocr_out
+        s_ocr_th = sum(int(p.ocr_usage.get("thinking_tokens", 0) or 0) for p in cl_pages) + reread_ocr_th + l3_ocr_th
+        s_ocr_tot = sum(int(p.ocr_usage.get("total_tokens", 0) or 0) for p in cl_pages) + reread_ocr_tot + l3_ocr_tot
         s_ocr_model = next((str(p.ocr_usage.get("model")) for p in cl_pages if p.ocr_usage.get("model") not in ("", None, "cache")), "mock")
         s_cost_usd = _estimate_cost_usd(s_ocr_model, s_ocr_in, s_ocr_out + s_ocr_th) + _estimate_cost_usd(g_model, g_in, g_out + g_th)
 
-        # Lưu ảnh riêng cho submission học sinh này để API /submissions/{sub_id}/pages hoạt động 1-1
+        logical_student_files = [p.filename for p in cl_pages]
         student_saved_files: list[str] = []
         student_disk_items: list[tuple[int, str, str]] = []
-        for p_idx, p in enumerate(cl_pages, start=1):
-            safe_fn = re.sub(r"[^0-9a-zA-Z._-]", "_", p.filename)
-            s_fname = f"{sub_id}_p{p_idx}_{safe_fn}"
-            s_path = storage.save_file(s_fname, p.proc_bytes, subfolder=rubric.exam_id)
-            student_saved_files.append(s_fname)
-            student_disk_items.append((p_idx, p.filename, s_path))
+        if persist:
+            for p_idx, p in enumerate(cl_pages, start=1):
+                safe_fn = re.sub(r"[^0-9a-zA-Z._-]", "_", p.filename)
+                s_fname = f"{sub_id}_p{p_idx}_{safe_fn}"
+                s_path = storage.save_file(s_fname, p.proc_bytes, subfolder=rubric.exam_id)
+                student_saved_files.append(s_fname)
+                student_disk_items.append((p_idx, p.filename, s_path))
 
         ai_score = round(sum(q.suggested_score for q in q_results), 2)
         max_pts = round(sum(q.total_points or q.max_score for q in q_results), 2) or 10.0
-        detected_name = next((p.student_name for p in cl_pages if p.student_name), "")
+        llm_overall = (
+            reasoning_agent.consume_last_overall_comment()
+            if hasattr(reasoning_agent, "consume_last_overall_comment")
+            else ""
+        )
+        overall_cmt = build_concise_overall_comment(q_results, ai_score, max_pts, llm_overall=llm_overall)
         needs_rev = any(q.needs_review for q in q_results) or any(p.quality.is_blurry for p in cl_pages) or (not detected_name and len(cl_pages) > 1)
 
         reassembly_rep.cluster_label = s_label
@@ -510,7 +639,8 @@ def grade_smart_folder_multistudent(
             student_name=s_label,
             detected_student_name=detected_name,
             page_count=len(cl_pages),
-            page_files=student_saved_files,
+            page_files=student_saved_files if persist else logical_student_files,
+            pages=build_record_pages(logical_student_files, reassembled_qs),
             rubric_version=rubric.rubric_version,
             status=SubmissionStatus.FLAGGED_REVIEW if needs_rev else SubmissionStatus.GRADED_DRAFT,
             image_hash=h_sub,
@@ -526,7 +656,7 @@ def grade_smart_folder_multistudent(
                 ocr_ms=0,
                 sympy_ms=s_sympy_ms,
                 grading_ms=s_grade_ms,
-                provider=(vision_agent.active_provider_name or vision_agent._active_provider()) if is_live_key else "mock",
+                provider=active_provider_label,
                 ocr_model=s_ocr_model,
                 grader_model=g_model,
                 ocr_input_tokens=s_ocr_in,
@@ -548,30 +678,33 @@ def grade_smart_folder_multistudent(
             ai_total_score=ai_score,
             total_points=max_pts,
             final_score=ai_score,
+            overall_comment=overall_cmt,
             needs_teacher_review=needs_rev,
             created_at=datetime.now(timezone.utc).isoformat(),
         )
 
-        # Xuất thư mục con riêng cho học sinh này trong `batch_out_root/HS_01_.../`
-        sub_folder_name = f"HS_{s_idx:02d}_{_slugify_vi(s_label)[:28]}"
-        sub_out_dir = os.path.join(batch_out_root, sub_folder_name)
-        tmp_dir, sorted_names = build_sorted_output_folder(s_rec, student_disk_items)
-        if os.path.isdir(sub_out_dir):
-            shutil.rmtree(sub_out_dir)
-        shutil.copytree(tmp_dir, sub_out_dir)
+        # Chỉ xuất thư mục con trên đĩa khi persist=True
+        if persist and batch_out_root:
+            sub_folder_name = f"HS_{s_idx:02d}_{_slugify_vi(s_label)[:28]}"
+            sub_out_dir = os.path.join(batch_out_root, sub_folder_name)
+            tmp_dir, sorted_names = build_sorted_output_folder(s_rec, student_disk_items)
+            if os.path.isdir(sub_out_dir):
+                shutil.rmtree(sub_out_dir)
+            shutil.copytree(tmp_dir, sub_out_dir)
 
-        s_rec.folder_reassembly.output_folder_path = sub_out_dir
-        s_rec.folder_reassembly.sorted_output_files = sorted_names
+            s_rec.folder_reassembly.output_folder_path = sub_out_dir
+            s_rec.folder_reassembly.sorted_output_files = sorted_names
         student_records.append(s_rec)
 
-    # --- BƯỚC 5: Xuất Excel tổng hợp cả lớp + File báo cáo phân loại tại thư mục gốc lô ---
-    excel_path = os.path.join(batch_out_root, "00_BANG_DIEM_CA_LOP.xlsx")
-    if student_records:
-        excel_bytes = export_to_excel(exam_id=rubric.exam_id, records=student_records, format_type="standard")
-        with open(excel_path, "wb") as f:
-            f.write(excel_bytes)
+    # --- BƯỚC 5: Xuất Excel tổng hợp cả lớp + File báo cáo phân loại (CHỈ khi persist=True) ---
+    excel_path = ""
+    if persist and batch_out_root:
+        excel_path = os.path.join(batch_out_root, "00_BANG_DIEM_CA_LOP.xlsx")
+        if student_records:
+            excel_bytes = export_to_excel(exam_id=rubric.exam_id, records=student_records, format_type="standard")
+            with open(excel_path, "wb") as f:
+                f.write(excel_bytes)
 
-    total_ocr_in = sum(int(p.ocr_usage.get("input_tokens", 0) or 0) for p in page_profiles) + sum(r.telemetry.ocr_input_tokens for r in student_records if False)
     total_ocr_in = sum(r.telemetry.ocr_input_tokens for r in student_records)
     total_ocr_out = sum(r.telemetry.ocr_output_tokens for r in student_records)
     total_ocr_th = sum(r.telemetry.ocr_thinking_tokens for r in student_records)
@@ -589,7 +722,7 @@ def grade_smart_folder_multistudent(
         ocr_ms=ocr_ms,
         sympy_ms=int(t_sympy_total),
         grading_ms=int(t_grade_total),
-        provider=(vision_agent.active_provider_name or vision_agent._active_provider()) if is_live_key else "mock",
+        provider=active_provider_label,
         ocr_model=ocr_model_top,
         grader_model=last_grd_model,
         ocr_input_tokens=total_ocr_in,
@@ -608,30 +741,32 @@ def grade_smart_folder_multistudent(
         estimated_cost_vnd=round(batch_cost_usd * _VND_PER_USD, 1),
     )
 
-    summary_lines = [
-        f"# Báo Cáo Phân Loại & Chấm Cả Folder — `{batch_id}`",
-        f"- **Tổng số ảnh quét:** {len(page_profiles)} ảnh",
-        f"- **Số học sinh tự động tách được:** **{len(student_records)} học sinh**",
-        f"- **Ảnh tự động xoay đứng:** {', '.join(rotated_images) if rotated_images else 'Không có'}",
-        f"- **Tổng thời gian:** {total_ms / 1000:.2f}s | **Tổng tokens:** {batch_telemetry.total_tokens:,} | **Tổng chi phí:** ~{batch_telemetry.estimated_cost_vnd}đ VND",
-        "",
-        "## Danh Sách Thư Mục Từng Học Sinh",
-    ]
-    for s_idx, rec in enumerate(student_records, start=1):
-        sub_name = os.path.basename(rec.folder_reassembly.output_folder_path) if rec.folder_reassembly else rec.submission_id
-        q_list = ", ".join(q.question_id for q in rec.extracted_questions)
-        summary_lines.append(
-            f"{s_idx}. **`{sub_name}/`** — **{rec.student_name}** | {rec.page_count} ảnh | Câu: {q_list} | Điểm: **{rec.ai_total_score}/{rec.total_points}đ** | *{rec.folder_reassembly.cluster_reason if rec.folder_reassembly else ''}*"
-        )
+    if persist and batch_out_root:
+        summary_lines = [
+            f"# Báo Cáo Phân Loại & Chấm Cả Folder — `{batch_id}`",
+            f"- **Tổng số ảnh quét:** {len(page_profiles)} ảnh",
+            f"- **Số học sinh tự động tách được:** **{len(student_records)} học sinh**",
+            f"- **Ảnh tự động xoay đứng:** {', '.join(rotated_images) if rotated_images else 'Không có'}",
+            f"- **Tổng thời gian:** {total_ms / 1000:.2f}s | **Tổng tokens:** {batch_telemetry.total_tokens:,} | **Tổng chi phí:** ~{batch_telemetry.estimated_cost_vnd}đ VND",
+            "",
+            "## Danh Sách Thư Mục Từng Học Sinh",
+        ]
+        for s_idx, rec in enumerate(student_records, start=1):
+            sub_name = os.path.basename(rec.folder_reassembly.output_folder_path) if rec.folder_reassembly else rec.submission_id
+            q_list = ", ".join(q.question_id for q in rec.extracted_questions)
+            summary_lines.append(
+                f"{s_idx}. **`{sub_name}/`** — **{rec.student_name}** | {rec.page_count} ảnh | Câu: {q_list} | Điểm: **{rec.ai_total_score}/{rec.total_points}đ** | *{rec.folder_reassembly.cluster_reason if rec.folder_reassembly else ''}*"
+            )
 
-    with open(os.path.join(batch_out_root, "00_TONG_HOP_PHAN_LOAI.md"), "w", encoding="utf-8") as f:
-        f.write("\n".join(summary_lines) + "\n")
+        with open(os.path.join(batch_out_root, "00_TONG_HOP_PHAN_LOAI.md"), "w", encoding="utf-8") as f:
+            f.write("\n".join(summary_lines) + "\n")
 
     summary_str = (
         f"Đã quét {len(page_profiles)} ảnh -> tự động tách thành {len(student_records)} học sinh độc lập"
         + (f" (đã xoay đứng {len(rotated_images)} ảnh chụp ngang)" if rotated_images else "")
         + "."
     )
+    _report("done", 100, f"Hoàn tất chấm {len(student_records)} học sinh!", total_pages)
 
     return SmartFolderBatchResult(
         batch_id=batch_id,
