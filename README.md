@@ -1,8 +1,23 @@
-# EduMark AI — Hệ Thống Chấm Bài Tự Luận Viết Tay Thông Minh (`v0.9.0`)
+# EduMark AI — Ứng Dụng Di Động Chấm Bài Tự Luận Viết Tay Thông Minh (`v1.0.0`)
 
 > **🎯 Mục tiêu cuối cùng (North Star):** Mở **App** → **Chụp bài làm viết tay của học sinh** → **Nhìn trọn vẹn 100% dữ liệu chữ viết tay** → **Chấm bài chuẩn xác**.
 
-Ứng dụng kiến trúc **Swarm 2-Agent (Vision OCR + Reasoning Grader) + SymPy Symbolic Math Verifier + SQLite Persistence + Human-in-the-Loop**.
+Ứng dụng di động gốc **React Native + Expo SDK 58 (`expo-app/`)** kết hợp **Serverless Cloudflare Worker + D1 SQLite Edge Gateway (`edge-gateway/`)**, vận hành theo kiến trúc **Swarm 2-Agent (Vision OCR + Reasoning Grader) + Deterministic Math Verifier + On-Device SQLite + Human-in-the-Loop**.
+
+---
+
+## 🌟 Điểm Nổi Bật Ở `v1.0.0` (Kiến Trúc App Độc Lập — Chi Phí `$0`)
+
+1. **Cài App `$0` trên cả iPhone & Samsung (Không tốn phí App Store `$99/năm` hay CH Play `$25`):**
+   - **Samsung / Android:** Tải và cài trực tiếp gói **`EduMarkAI-Standalone.apk`** độc lập (tự động build bằng Node 24 & ký chứng chỉ Release thật trên GitHub Actions `build-expo-apk.yml`, chặn quyền thừa `RECORD_AUDIO`/`SYSTEM_ALERT_WINDOW` tránh cảnh báo Samsung Auto Blocker).
+   - **iPhone / iPad:** Cài **Expo Go** miễn phí từ App Store rồi quét QR mở thẳng bản Native 100% của EduMark AI (không hết hạn sau 7 ngày, không cần máy Mac hay cắm cáp).
+   - **Chấm thử ngay lập tức 0 cấu hình:** Tích hợp sẵn **Chế độ Chấm thử Offline (`mock_demo`)**, hoặc dán **Gemini API Key cá nhân miễn phí**, hoặc kết nối **Edge Gateway của trường/nhóm**.
+2. **Kiểm Soát Truy Cập Trên Edge (`edge-gateway/` — Cloudflare Worker + D1 SQLite `$0`):**
+   - **Check IP chuẩn xác:** Đọc `CF-Connecting-IP`, hỗ trợ `off` / `blacklist` / `whitelist`, IP đơn & dải CIDR IPv4/IPv6, chống tự khóa Admin (`X-Admin-Token` Anti-Lockout).
+   - **Limit Device 2 tầng:** Giới hạn tổng số máy toàn hệ thống (`global_max_devices`) và giới hạn riêng theo từng **Mã truy cập (`Access Key`)** cấp cho giáo viên, kèm Rate-Limit 2 tầng (`10 lần sai/máy/60s`, `60 lần sai/IP/60s`).
+3. **Trung Tâm Quản Trị CRUD Toàn Diện Ngay Trong App:**
+   - **CRUD dữ liệu trên máy (`DataCrudScreen` + `expo-sqlite`):** Tạo/sửa/xóa Đề thi & Barem (hoặc trích xuất Barem bằng AI từ ảnh chụp tờ đề), tìm kiếm/sửa điểm/duyệt/xóa lẻ/xóa hàng loạt Bài chấm, xuất bảng điểm `.xlsx` gửi Zalo 1 chạm.
+   - **CRUD bảo mật từ xa (`AdminHubScreen` -> `/v1/admin/*`):** Quản lý Chính sách bảo mật, Quy tắc IP, Mã truy cập (`Access Key`), Thiết bị đăng ký (Duyệt/Khóa/Xóa/Thu hồi toàn bộ) và Nhật ký truy cập (`Audit Logs`).
 
 ---
 
@@ -10,69 +25,60 @@
 
 ```text
 edumark/
-├── backend/app/
-│   ├── main.py                      # FastAPI Server, /health, Desktop (/) & Mobile PWA (/app)
-│   ├── core/
-│   │   ├── config.py                # Settings (.env, AI_PROVIDER, SQLite path, Admin token)
-│   │   ├── database.py              # SQLite WAL Persistence (exams, submissions, batch_jobs)
-│   │   ├── cache.py                 # MD5 Image Hash Cache (TTL 24h)
-│   │   └── storage.py               # Local Storage Engine cho ảnh bài thi
-│   ├── models/
-│   │   └── schemas.py               # Pydantic V2 Schemas (Rubric, Multi-Page OCR, SymPy, Grading)
-│   ├── services/
-│   │   ├── preprocessor.py          # EXIF, 4-pt Perspective Warp, Shadow Removal, Deskew, Quality Check
-│   │   ├── agent1_ocr.py            # Agent 1: Full-Page Multi-Page OCR (OpenAI/Gemini + Strikethrough + Header)
-│   │   ├── math_verifier.py         # Kiểm chứng toán học tất định bằng SymPy
-│   │   ├── agent2_grader.py         # Agent 2: Rule-based + OpenAI/Gemini Auto-Rubric + Error Propagation
-│   │   ├── pipeline.py              # Orchestrator đa trang (1..10 ảnh/bài)
-│   │   ├── batch.py                 # PDF Split (PyMuPDF), ZIP Extract, Async Batch, Excel VnEdu/SMAS
-│   │   ├── access_control.py        # v0.9 Check IP (Blacklist/Whitelist/CIDR) & Limit Device 2 tầng
-│   │   └── app_distributor.py       # v0.9 Sinh PNG PWA Icons, iOS .mobileconfig WebClip & phân phối APK
-│   ├── api/
-│   │   ├── routes.py                # REST API /api/v1/* (CRUD Exams, Quality Check, Multi-Page, Review, Export)
-│   │   └── manage_routes.py         # v0.9 REST CRUD Bảo mật, IP Rules, Access Keys, Devices, Submissions & /app/*
-│   └── static/
-│       ├── index.html               # Desktop Split-Screen Dashboard + Trung tâm Quản trị CRUD 5 tab (#crud-manage-modal)
-│       ├── mobile.html              # Mobile PWA App Chụp Bài Trực Tiếp (/app)
-│       ├── install.html             # v0.9 Cổng tải & cài App $0 cho iPhone (.mobileconfig/PWA) & Samsung (PWA/APK)
-│       ├── device-client.js         # v0.9 Định danh thiết bị bền vững & Access Gate tự động
-│       ├── theme.css                # v0.7 Design system "Floating Cards": biến màu Sáng/Tối, token, component
-│       ├── theme.js                 # v0.7 Cấu hình Tailwind qua biến CSS + áp theme (nạp ngay sau Tailwind CDN)
-│       ├── manifest.json            # PWA Manifest
-│       └── sw.js                    # Service Worker
-├── scripts/gen_theme_palette.py     # Sinh khối biến màu trong theme.css (Sáng = Floating Cards, Tối = bảng màu v0.6)
-├── tests/                           # Bộ pytest (kể cả test_v07_ui_theme.py)
-├── planning/                        # Bộ SPEC theo chuẩn Spec-First (01 → 03_2026-11-27_ui-floating-cards)
-├── brain4agent/                     # Bộ nhớ Não Bộ Đa Tầng V5.2
-├── requirements.txt                 # Dependencies chuẩn
-├── .env.example                     # Mẫu cấu hình môi trường
-└── run_test_flow.py                 # Kịch bản kiểm thử E2E 10 bước
+├── expo-app/                        # [CHÍNH v1.0.0] Ứng dụng React Native 0.88 + Expo SDK 58 (iOS Expo Go & Android APK)
+│   ├── App.tsx                      # SafeAreaProvider Shell + 5 Tab điều hướng
+│   ├── app.json & eas.json          # Cấu hình gói vn.edumark.ai & EAS Update OTA
+│   ├── src/
+│   │   ├── core/                    # types.ts, config.ts, deviceIdentity.ts (SecureStore), localDb.ts (SQLite)
+│   │   ├── services/                # mathVerifier.ts, imagePrep.ts, excelExporter.ts, gatewayClient.ts
+│   │   ├── components/              # AppHeader.tsx, AccessGateModal.tsx
+│   │   └── screens/                 # CaptureScreen, ReviewScreen, DataCrudScreen, AdminHubScreen, AccessShareScreen
+│   └── tests/core.test.ts           # 15 bài kiểm thử Core & Regression
+├── edge-gateway/                    # [EDGE v1.0.0] Cloudflare Workers + D1 SQLite ($0, không cần thẻ tín dụng)
+│   ├── wrangler.toml & schema.sql   # Cấu hình Worker + 5 bảng D1 SQLite
+│   ├── src/                         # index.ts, ip.ts, access.ts, crud.ts, aiAgents.ts, mathVerifier.ts
+│   └── tests/gateway.test.ts        # 19 bài kiểm thử tích hợp D1 SQLite
+├── scripts/
+│   ├── verify_expo_go_compat.mjs    # Cổng kiểm định tương thích Expo Go SDK & TypeScript
+│   └── gen_android_keystore.mjs     # Công cụ sinh khóa ký Release APK bền vững
+├── .github/workflows/
+│   └── build-expo-apk.yml           # GitHub Actions tự xuất EduMarkAI-Standalone.apk
+├── backend/                         # Backend FastAPI tham chiếu (v0.1 → v0.9, bảo toàn 125/125 pytest)
+├── tests/                           # Bộ 125 bài pytest của backend Python
+├── planning/                        # Hồ sơ thiết kế Spec-First (01 → 06_2026-12-03_native-expo-edge)
+└── brain4agent/                     # Bộ nhớ Não Bộ Đa Tầng V5.2
 ```
 
 ---
 
-## 🚀 Cài Đặt & Khởi Chạy Nhanh
+## 🚀 Hướng Dẫn Chạy & Triển Khai Nhanh (`$0`)
 
-### 1. Cài đặt môi trường
+### 1. Mở App trực tiếp trên iPhone (qua Expo Go) & Samsung
 ```powershell
-pip install -r requirements.txt
-copy .env.example .env
-# Điền GEMINI_API_KEY hoặc OPENAI_API_KEY vào file .env
+cd expo-app
+npm install
+npx expo start --tunnel
 ```
+- **Trên iPhone:** Tải ứng dụng **Expo Go** miễn phí trên App Store → mở Camera iPhone quét mã QR hiển thị trên màn hình terminal để vào thẳng App Native.
+- **Trên Samsung / Android:** Tải file **`EduMarkAI-Standalone.apk`** từ mục **GitHub Releases (`latest-apk`)** của repo để cài độc lập, hoặc quét mã QR bằng Expo Go.
 
-### 2. Chạy Server (Desktop & Mobile PWA)
+### 2. Triển khai Cổng Bảo Mật & AI (`edge-gateway/` lên Cloudflare miễn phí `$0`)
 ```powershell
-python -m uvicorn backend.app.main:app --reload --port 8000
+cd edge-gateway
+npx wrangler login
+npx wrangler d1 create edumark-access-db
+# Dán database_id nhận được vào edge-gateway/wrangler.toml, sau đó khởi tạo bảng:
+npx wrangler d1 execute edumark-access-db --remote --file=./schema.sql
+npx wrangler secret put ADMIN_API_TOKEN
+npx wrangler secret put GEMINI_API_KEY
+npx wrangler deploy
 ```
-Truy cập:
-- **📲 Cổng Tải & Cài App `$0` (iPhone & Samsung):** `http://127.0.0.1:8000/install`
-- **📱 Mobile App Chụp Bài (PWA):** `http://127.0.0.1:8000/app`
-- **🖥️ Desktop Split-Screen Dashboard & CRUD Manage:** `http://127.0.0.1:8000/`
-- **📘 Swagger API Docs:** `http://127.0.0.1:8000/docs`
-- **❤️ Health Check:** `http://127.0.0.1:8000/health`
+Sau khi nhận được URL `https://edumark-edge-gateway.<ten-cua-anh>.workers.dev`, mở tab **🔑 Thiết bị** trên App để dán URL này vào (hoặc truyền vào ô `default_gateway_url` khi bấm chạy GitHub Action `Build Standalone Expo Android APK`).
 
-### 3. Chạy Kiểm Thử Tự Động
+### 3. Chạy Toàn Bộ Kiểm Thử Tự Động
 ```powershell
-python -m pytest tests/ -v
-python run_test_flow.py
+node --test edge-gateway/tests/gateway.test.ts
+node --test expo-app/tests/core.test.ts
+node scripts/verify_expo_go_compat.mjs
+python -m pytest tests/ -n 4 -q
 ```

@@ -1,0 +1,22 @@
+{
+  "name": "edumark-edge-gateway",
+  "version": "1.0.0",
+  "description": "EduMark AI v1.0.0 Serverless Edge Gateway (Cloudflare Workers + D1 SQLite $0)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/gateway.test.ts",
+    "typecheck": "node scripts/typecheck.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "d1:init:local": "wrangler d1 execute edumark-access-db --local --file=schema.sql",
+    "d1:init": "wrangler d1 execute edumark-access-db --remote --file=schema.sql"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "wrangler": "^4.4.0"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

@@ -1,0 +1,12 @@
+name = "edumark-edge-gateway"
+main = "src/index.ts"
+compatibility_date = "2025-03-01"
+
+[vars]
+DEFAULT_IP_CHECK_MODE = "blacklist"
+DEFAULT_ACCESS_KEYS = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "edumark-access-db"
+database_id = "00000000-0000-0000-0000-000000000000"
