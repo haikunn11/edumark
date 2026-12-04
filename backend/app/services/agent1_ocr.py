@@ -122,12 +122,12 @@ def clean_and_normalize_math_latex(latex_str: str) -> str:
 
 
 _LATEX_BS_CMD_PATTERN = (
-    r"(?:frac|forall|text|times|to|tau|theta|tan|triangle|therefore|"
-    r"neq|nu|nabla|notin|not|begin|beta|boxed|bar|binom|bot|big|bmod|"
-    r"right|rightarrow|rho|radical|rangle)"
+    r"(?:frac|tfrac|forall|fbox|frown|text(?:style|bf|it|rm|sf|tt)?|times|to|tau|theta|tan|triangle(?:left|right|q)?|therefore|tilde|top|"
+    r"neq|nleq|ngeq|nless|ngtr|nmid|nabla|notin|not|begin|beta|boxed|bar|binom|bot|bigl|bigr|big|bmod|bullet|backslash|because|"
+    r"right|rightarrow|rho|radical|rangle|rbrace|rfloor|rceil|rvert)"
 )
-_LATEX_BS_CMD_RE = re.compile(rf"^{_LATEX_BS_CMD_PATTERN}\b")
-_UNESCAPED_LATEX_JSON_RE = re.compile(rf"(?:^|[^\\])(?:\\\\)*\\{_LATEX_BS_CMD_PATTERN}\b")
+_LATEX_BS_CMD_RE = re.compile(rf"^{_LATEX_BS_CMD_PATTERN}(?![^\W\d_])")
+_UNESCAPED_LATEX_JSON_RE = re.compile(rf"(?:^|[^\\])(?:\\\\)*\\{_LATEX_BS_CMD_PATTERN}(?![^\W\d_])")
 
 
 def _safe_ocr_float(val, default: float = 0.9) -> float:
@@ -169,16 +169,23 @@ def _extract_balanced_json_object(text: str) -> str | None:
 
 def _repair_json_backslashes(s: str) -> str:
     """
-    Quét tuyến tính từ trái sang phải để sửa lỗi escape backslash LaTeX trong JSON từ LLM:
-    - Giữ nguyên mọi cặp escape hợp lệ (\\\\, \\\", \\/, \\uXXXX, \\n, \\t...) — KHÔNG phá \\\\Rightarrow thành \\\\\\Rightarrow.
-    - Tự nhân đôi dấu \\ đơn đứng trước lệnh LaTeX (\\Rightarrow, \\underline, \\frac, \\begin, \\neq, \\text, \\{, \\}...).
+    Quét tuyến tính từ trái sang phải (nhận biết chuỗi JSON) để sửa lỗi escape backslash LaTeX từ LLM:
+    - Chỉ sửa bên trong chuỗi `"..."`, giữ nguyên cấu trúc JSON bên ngoài.
+    - Giữ nguyên mọi cặp escape hợp lệ (\\\\, \\\", \\/, \\uXXXX, \\n, \\t...) — KHÔNG phá \\\\Rightarrow hay xuống dòng tiếng Việt \\n.
+    - Tự nhân đôi dấu \\ đơn đứng trước lệnh LaTeX (\\Rightarrow, \\underline, \\frac, \\frac12, \\begin, \\neq, \\text, \\boxed...).
     """
     out: list[str] = []
     i = 0
     n = len(s)
+    in_str = False
     while i < n:
         ch = s[i]
-        if ch == "\\":
+        if ch == '"':
+            in_str = not in_str
+            out.append(ch)
+            i += 1
+            continue
+        if in_str and ch == "\\":
             if i + 1 < n:
                 nxt = s[i + 1]
                 if nxt in ('"', "\\", "/"):
@@ -191,7 +198,7 @@ def _repair_json_backslashes(s: str) -> str:
                     i += 6
                     continue
                 if nxt in ("b", "f", "n", "r", "t"):
-                    if _LATEX_BS_CMD_RE.match(s[i + 1 : i + 14]):
+                    if _LATEX_BS_CMD_RE.match(s[i + 1 : i + 24]):
                         out.append("\\\\")
                         i += 1
                         continue
@@ -219,6 +226,109 @@ def _safe_json_loads(s: str):
         return json.loads(repaired, strict=False)
 
 
+def _extract_balanced_json(text: str) -> str | None:
+    """Quét cân bằng các đối tượng `{...}` hoặc mảng `[...]` JSON hợp lệ trong văn bản.
+
+    Bỏ qua các cặp ngoặc không phải JSON (vd `[Câu 1]` trong
+    `'Kết quả [Câu 1]: {"suggested_score": 8.0, "affected_steps": []}'`).
+    """
+    if not text:
+        return None
+    n = len(text)
+    fallback_list: str | None = None
+    pos = 0
+    while pos < n:
+        ch_start = text[pos]
+        if ch_start not in ("{", "["):
+            pos += 1
+            continue
+
+        peek = pos + 1
+        while peek < n and text[peek].isspace():
+            peek += 1
+        if peek >= n:
+            break
+        first_inner = text[peek]
+        if ch_start == "{" and first_inner not in ('"', "}"):
+            pos += 1
+            continue
+        if ch_start == "[" and first_inner not in (
+            "{",
+            "[",
+            '"',
+            "-",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "t",
+            "f",
+            "n",
+            "]",
+        ):
+            pos += 1
+            continue
+
+        stack: list[str] = [ch_start]
+        in_str = False
+        esc = False
+        candidate: str | None = None
+        end_idx = pos
+        for i in range(pos + 1, n):
+            ch = text[i]
+            if esc:
+                esc = False
+                continue
+            if ch == "\\" and in_str:
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if not in_str:
+                if ch in ("{", "["):
+                    stack.append(ch)
+                elif ch == "}":
+                    if stack and stack[-1] == "{":
+                        stack.pop()
+                    else:
+                        break
+                elif ch == "]":
+                    if stack and stack[-1] == "[":
+                        stack.pop()
+                    else:
+                        break
+                if not stack:
+                    candidate = text[pos : i + 1]
+                    end_idx = i
+                    break
+
+        if candidate is not None:
+            try:
+                parsed = _safe_json_loads(candidate)
+            except Exception:
+                parsed = None
+            if isinstance(parsed, dict):
+                return candidate
+            if isinstance(parsed, list):
+                if any(isinstance(el, dict) for el in parsed):
+                    return candidate
+                if fallback_list is None:
+                    fallback_list = candidate
+                pos = end_idx + 1
+                continue
+
+        pos += 1
+
+    return fallback_list
+
+
 def parse_and_validate_ocr_json(raw_text: str) -> list[ExtractedQuestion]:
     """
     Parser & Validator:
@@ -233,26 +343,14 @@ def parse_and_validate_ocr_json(raw_text: str) -> list[ExtractedQuestion]:
     try:
         data = _safe_json_loads(text)
     except json.JSONDecodeError:
-        m_arr = re.search(r"\[\s*\{.*\}\s*\]", text, re.DOTALL)
-        if m_arr:
+        candidate = _extract_balanced_json(text)
+        if candidate:
             try:
-                data = _safe_json_loads(m_arr.group(0))
+                data = _safe_json_loads(candidate)
             except json.JSONDecodeError as exc:
-                raise JSONParseError(f"Không thể giải mã mảng JSON OCR: {exc}")
+                raise JSONParseError(f"Không thể giải mã JSON OCR: {exc}")
         else:
-            m_dict = re.search(
-                r"\{\s*\"(?:questions|lines|question_id|title|grade_level|student_name_detected)\".*\}",
-                text,
-                re.DOTALL,
-            )
-            candidate_obj = m_dict.group(0) if m_dict else _extract_balanced_json_object(text)
-            if candidate_obj:
-                try:
-                    data = _safe_json_loads(candidate_obj)
-                except json.JSONDecodeError as exc:
-                    raise JSONParseError(f"Không thể giải mã đối tượng JSON OCR: {exc}")
-            else:
-                raise JSONParseError("Không tìm thấy cấu trúc JSON hợp lệ trong phản hồi OCR.")
+            raise JSONParseError("Không tìm thấy cấu trúc JSON hợp lệ trong phản hồi OCR.")
 
     root_grade = ""
     root_text = ""
@@ -561,10 +659,11 @@ TRẢ VỀ JSON OBJECT HỢP LỆ:
                 candidates = []
                 for m in (
                     self.model_name,
+                    "gemini-3-flash-preview",
                     "gemini-3.1-flash-lite",
                     "gemini-3.1-flash-lite-preview",
                     "gemini-flash-lite-latest",
-                    "gemini-3-flash-preview",
+                    "gemini-2.5-flash",
                 ):
                     if m and m not in candidates:
                         candidates.append(m)
@@ -615,7 +714,13 @@ TRẢ VỀ JSON OBJECT HỢP LỆ:
                             )
                         raw_text = resp.text or ""
                         break
-                    except Exception:
+                    except Exception as exc:
+                        err_s = str(exc)
+                        if any(code in err_s for code in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
+                            raise GeminiAPIError(
+                                f"Gemini API Key không hợp lệ khi soi lại {question_id}: {err_s}",
+                                error_code="E008",
+                            )
                         continue
                 if not raw_text:
                     return None, usage_out
@@ -661,6 +766,8 @@ TRẢ VỀ JSON OBJECT HỢP LỆ:
                     )
                 parsed = parse_and_validate_ocr_json(resp.choices[0].message.content or "")
                 return (parsed[0] if parsed else None), usage_out
+        except GeminiAPIError:
+            raise
         except Exception as exc:
             print(f"[Agent 1 2-Pass Warning] Không thể soi lại {question_id}: {exc}")
         return None, usage_out
@@ -799,10 +906,11 @@ TRẢ VỀ JSON OBJECT HỢP LỆ:
         candidate_models: list[str] = []
         for m in (
             self.model_name,
+            "gemini-3-flash-preview",
             "gemini-3.1-flash-lite",
             "gemini-3.1-flash-lite-preview",
             "gemini-flash-lite-latest",
-            "gemini-3-flash-preview",
+            "gemini-2.5-flash",
         ):
             if m and m not in candidate_models:
                 candidate_models.append(m)
@@ -866,7 +974,7 @@ TRẢ VỀ JSON OBJECT HỢP LỆ:
                     last_exc = e
                     err_s = str(e)
                     # Lỗi xác thực key (401/403) -> dừng ngay
-                    if any(code in err_s for code in ("401", "403", "API_KEY_INVALID")):
+                    if any(code in err_s for code in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
                         raise GeminiAPIError(f"Gemini API Key không hợp lệ: {err_s}", error_code="E008")
                     # Model 404 hoặc 429 hết quota -> chuyển NGAY sang model dự phòng kế tiếp (không lãng phí sleep)
                     if any(code in err_s for code in ("404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED", "limit: 0")):

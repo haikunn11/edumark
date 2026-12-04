@@ -12,7 +12,12 @@ from backend.app.models.schemas import (
     RubricCriterion,
     SubjectType,
 )
-from backend.app.services.agent1_ocr import _repair_json_backslashes, _resize_for_vision_api
+from backend.app.services.agent1_ocr import (
+    _extract_balanced_json,
+    _repair_json_backslashes,
+    _resize_for_vision_api,
+    _safe_json_loads,
+)
 from backend.app.services.agent2_grader import reasoning_agent
 from backend.app.services.batch import split_pdf_pages
 from backend.app.services.folder_reassembler import _slugify_vi, normalize_question_id
@@ -68,16 +73,20 @@ def _parse_rubric_json(raw_text: str, default_title: str, grade: int, total_poin
         cleaned = re.sub(r"\s*```$", "", cleaned).strip()
 
     try:
-        data = json.loads(cleaned, strict=False)
+        data = _safe_json_loads(cleaned)
     except json.JSONDecodeError:
-        repaired = _repair_json_backslashes(cleaned)
-        try:
-            data = json.loads(repaired, strict=False)
-        except json.JSONDecodeError:
-            m = re.search(r"(\{.*\})", repaired, re.DOTALL)
-            if not m:
-                raise ValueError("Không thể phân tích JSON Biểu điểm từ phản hồi AI.")
-            data = json.loads(m.group(1), strict=False)
+        candidate = _extract_balanced_json(cleaned)
+        if candidate:
+            data = _safe_json_loads(candidate)
+        else:
+            repaired = _repair_json_backslashes(cleaned)
+            try:
+                data = json.loads(repaired, strict=False)
+            except json.JSONDecodeError:
+                candidate = _extract_balanced_json(repaired)
+                if not candidate:
+                    raise ValueError("Không thể phân tích JSON Biểu điểm từ phản hồi AI.")
+                data = _safe_json_loads(candidate)
 
     if isinstance(data, list) and data and isinstance(data[0], dict):
         data = data[0]
@@ -252,10 +261,11 @@ def _call_gemini_rubric(prompt: str, image_pages: list[bytes]) -> str:
     for m in (
         reasoning_agent.model_name,
         settings.DEFAULT_REASONING_MODEL,
+        "gemini-3-flash-preview",
         "gemini-3.1-flash-lite",
         "gemini-3.1-flash-lite-preview",
         "gemini-flash-lite-latest",
-        "gemini-3-flash-preview",
+        "gemini-2.5-flash",
     ):
         if m and m not in candidate_models:
             candidate_models.append(m)
@@ -291,7 +301,7 @@ def _call_gemini_rubric(prompt: str, image_pages: list[bytes]) -> str:
             return resp.text or ""
         except Exception as exc:
             last_exc = exc
-            if any(c in str(exc) for c in ("401", "403", "API_KEY_INVALID")):
+            if any(c in str(exc) for c in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
                 raise
             continue
     raise last_exc or RuntimeError("Gemini không thể trích xuất biểu điểm từ đề thi.")

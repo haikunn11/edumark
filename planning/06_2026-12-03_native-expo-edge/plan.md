@@ -7,7 +7,7 @@
 | **Phân loại** | `MAJOR` (chuyển hướng kiến trúc sản phẩm chính từ Web/PWA sang **Native Mobile App độc lập** `expo-app/` + **Cloudflare Worker D1 Edge Gateway** `edge-gateway/`; giữ nguyên `backend/` để đối chiếu & bảo toàn 125 pytest cũ) |
 | **Tạo lúc** | `2026-12-03T16:17:00+07:00` |
 | **Tác giả** | Super Orchestrator + Chủ dự án |
-| **Trạng thái** | ✅ ĐÃ HOÀN THÀNH LOCAL (`19/19 Edge Gateway` + `15/15 Expo Core` + `Expo Go Gate PASS` + `Debate 2 vòng ĐÃ VÁ`) |
+| **Trạng thái** | 🔄 ĐÃ THAY THẾ BỞI `v1.2.0` (Chủ dự án chốt **Hướng 1** ngày `2026-12-04T12:11`: dọn bỏ `expo-app/` và `edge-gateway/` để hợp nhất 100% về 1 Backend Python duy nhất `backend/app/` nhằm khôi phục OpenCV, SymPy, tách xấp cả lớp `student_clusterer`, 2-Pass OCR, Sổ điểm Excel và KaTeX; giữ thư mục plan theo Path Invariant) |
 
 ---
 

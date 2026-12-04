@@ -36,31 +36,43 @@ from backend.app.services.preprocessor import preprocessor
 ALLOWED_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 
 
+_QID_PREFIX_RE = re.compile(
+    r"^(?:câu|cau|bài|bai|question|q)\s*\.?\s*0*(\d+)"
+    r"(?:"
+    r"\s*[.\-_)\s]*(?:ý\s*)?([a-f])(?![^\W\d_])"
+    r"|(?:[.\-_]\s*|\s+ý\s*)(\d+)(?![^\W\d_])"
+    r")?"
+    r"(?=$|[\s:.,\-)\(])",
+    flags=re.IGNORECASE,
+)
+_QID_PURE_RE = re.compile(
+    r"^0*(\d+)(?:[.\-_)]?\s*([a-f])(?![^\W\d_])|[.\-_](\d+))?[.):\-]?$",
+    flags=re.IGNORECASE,
+)
+
+
 def normalize_question_id(raw_qid: str) -> tuple[tuple[int, int, str], str]:
     """
     Chuẩn hóa mọi kiểu đánh số câu hỏi tiếng Việt (Câu 1, Bài 2b, Q3, 1.a, 10...)
     về cặp `(sort_key, canonical_label)` để sắp xếp chuẩn tự nhiên:
     Câu 1 -> Câu 1a -> Câu 1b -> Câu 2 -> ... -> Câu 10.
+    Từ chối các tiêu đề không phải mã câu (vd "Học kỳ 1", "Lớp 7A", "Đề 1 - Câu 2").
     """
     s = (raw_qid or "").strip()
     if not s:
         return ((9999, 0, ""), "Câu chưa đánh số")
 
-    # Tìm số chính + tiểu mục (a/b/c hoặc .1/.2)
-    m = re.search(
-        r"(?:câu|cau|bài|bai|question|q)?\s*0*(\d+)\s*(?:[.\-_)\s]*(?:ý\s*)?([a-zA-Z]|\d+))?",
-        s,
-        flags=re.IGNORECASE,
-    )
+    m = _QID_PREFIX_RE.match(s) or _QID_PURE_RE.match(s)
     if m:
         num = int(m.group(1))
-        sub = (m.group(2) or "").lower()
-        if sub.isdigit():
-            sort_key = (num, int(sub), "")
-            label = f"Câu {num}.{sub}"
-        elif sub:
-            sort_key = (num, 0, sub)
-            label = f"Câu {num}{sub}"
+        sub_alpha = (m.group(2) or "").lower()
+        sub_num = (m.group(3) or "").strip()
+        if sub_num:
+            sort_key = (num, int(sub_num), "")
+            label = f"Câu {num}.{sub_num}"
+        elif sub_alpha:
+            sort_key = (num, 0, sub_alpha)
+            label = f"Câu {num}{sub_alpha}"
         else:
             sort_key = (num, 0, "")
             label = f"Câu {num}"

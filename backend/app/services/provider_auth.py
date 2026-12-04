@@ -350,6 +350,15 @@ def build_gemini_client(
 ):
     from google import genai
 
+    client_kwargs: dict = {}
+    try:
+        from google.genai import types
+
+        if hasattr(types, "HttpOptions"):
+            client_kwargs["http_options"] = types.HttpOptions(timeout=45_000)
+    except Exception:
+        pass
+
     if oauth_credentials and oauth_credentials.get("access_token"):
         creds_dict = dict(oauth_credentials)
         if _is_token_expiring(str(creds_dict.get("expires_at") or "")) and creds_dict.get("refresh_token"):
@@ -365,9 +374,9 @@ def build_gemini_client(
             client_secret=creds_dict.get("client_secret") or settings.GOOGLE_OAUTH_CLIENT_SECRET or None,
             scopes=str(creds_dict.get("scope") or "").split() or None,
         )
-        return genai.Client(credentials=creds)
+        return genai.Client(credentials=creds, **client_kwargs)
 
-    return genai.Client(api_key=api_key)
+    return genai.Client(api_key=api_key, **client_kwargs)
 
 
 def sync_active_provider_to_runtime() -> dict | None:

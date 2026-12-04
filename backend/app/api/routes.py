@@ -1077,6 +1077,24 @@ def regrade_submission_question(submission_id: str, req: RegradeQuestionRequest)
             target_q.confidence = 1.0
             target_q.overall_confidence = 1.0
 
+    # Đồng bộ target_q vào record.extracted_questions nếu được sinh qua Pass 3/4 matcher
+    if not any(q_item is target_q for q_item in record.extracted_questions):
+        _, target_canon = normalize_question_id(target_q.question_id)
+        existing_q_idx = next(
+            (
+                i
+                for i, q_item in enumerate(record.extracted_questions)
+                if q_item.question_id == target_q.question_id
+                or q_item.question_id == req.question_id
+                or normalize_question_id(q_item.question_id)[1] == target_canon
+            ),
+            None,
+        )
+        if existing_q_idx is not None:
+            record.extracted_questions[existing_q_idx] = target_q
+        else:
+            record.extracted_questions.append(target_q)
+
     # 3. Chạy lại SymPy và cập nhật MathVerificationSummary toàn bài
     q_mv = verify_question_math(target_q)
     all_eq = all_v = all_inv = 0
@@ -1131,9 +1149,15 @@ def regrade_submission_question(submission_id: str, req: RegradeQuestionRequest)
     else:
         record.question_results.append(new_qr)
 
+    had_manual_approved_override = (
+        record.status == SubmissionStatus.APPROVED
+        and record.final_score is not None
+        and abs(float(record.final_score) - float(record.ai_total_score)) > 1e-6
+    )
     total_score = round(sum(qr.suggested_score for qr in record.question_results), 2)
     record.ai_total_score = total_score
-    record.final_score = total_score
+    if not had_manual_approved_override:
+        record.final_score = total_score
     record.needs_teacher_review = bool(
         (record.quality and record.quality.is_blurry)
         or any(qr.needs_review for qr in record.question_results)
@@ -1605,7 +1629,13 @@ def _oauth_popup_html(ok: bool, provider: str, account: dict | None = None, erro
         "account": account,
         "error": error,
     }
-    payload_js = json.dumps(payload, ensure_ascii=False)
+    payload_js = (
+        json.dumps(payload, ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("<!--", "\\u003c!--")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
     title_text = "Đăng nhập AI Provider thành công!" if ok else "Đăng nhập AI Provider thất bại"
     sub_text = (
         f"Đã kích hoạt tài khoản <strong>{html_escape(str((account or {}).get('label') or provider))}</strong>."

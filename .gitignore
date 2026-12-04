@@ -21,17 +21,10 @@ certs/
 .agents/
 .claude/
 brain4agent/
-# Android APK build artifacts & Capacitor/Expo generated native projects
+# Android APK build artifacts & Capacitor generated native projects
 dist/*
 !dist/.gitkeep
 mobile-app/node_modules/
 mobile-app/android/
-expo-app/node_modules/
-expo-app/.expo/
-expo-app/android/
-expo-app/ios/
-expo-app/dist/
-edge-gateway/node_modules/
-edge-gateway/.wrangler/
 *.apk
 *.ipa

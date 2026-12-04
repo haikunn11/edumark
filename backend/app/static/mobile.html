@@ -38,7 +38,7 @@
     <div class="min-w-0">
       <div class="flex items-center gap-2">
         <a href="/app" class="em-logo text-[24px]">edumark<svg class="em-sparks" width="18" height="17" viewBox="0 0 22 20" aria-hidden="true"><g stroke-width="3.2" stroke-linecap="round"><path d="M4 12 L2 6" stroke="#F6AF2F"/><path d="M8.5 10 L9 3" stroke="#3382BF"/><path d="M13 11 L17 5" stroke="#6FB043"/><path d="M15 15 L20.5 13" stroke="#CF2967"/></g></svg></a>
-        <span class="em-chip em-chip-soft !h-5 !px-1.5 !text-[10px] em-num">v0.7</span>
+        <span class="em-chip em-chip-soft !h-5 !px-1.5 !text-[10px] em-num">v1.2</span>
       </div>
       <p id="provider-pill" class="text-[11px] text-slate-500 truncate mt-0.5">Đang kiểm tra AI...</p>
     </div>
@@ -47,7 +47,6 @@
       <button type="button" onclick="openMobileAccessGateManual()" class="em-iconbtn !w-9 !h-9 !bg-slate-900" title="Mã truy cập &amp; Thiết bị"><i class="fa-solid fa-key"></i></button>
       <button id="mob-server-btn" onclick="openApkServerSettings()" class="hidden em-iconbtn !w-9 !h-9 !bg-slate-900" title="Đổi địa chỉ Server (App Android)"><i class="fa-solid fa-server"></i></button>
       <button onclick="toggleThemeMobile()" class="em-iconbtn !w-9 !h-9 !bg-slate-900" title="Đổi giao diện Sáng / Tối"><i id="mob-dark-icon" class="fa-solid fa-moon"></i></button>
-      <a href="/" class="em-iconbtn !w-9 !h-9 !bg-slate-900" title="Mở Desktop"><i class="fa-solid fa-desktop"></i></a>
     </div>
   </header>
 
@@ -168,11 +167,24 @@
               <p id="mob-batch-title" class="text-xs font-bold text-emerald-300">Đã tách học sinh</p>
               <p id="mob-batch-meta" class="text-[10px] font-mono text-slate-300"></p>
             </div>
-            <a id="mob-batch-excel" href="#" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold shrink-0">
+            <a id="mob-batch-excel" href="#" target="_blank" rel="noopener" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold shrink-0">
               <i class="fa-solid fa-file-excel mr-1"></i>Excel
             </a>
           </div>
           <div id="mob-batch-pills" class="flex flex-wrap gap-1.5"></div>
+        </div>
+
+        <!-- Attention Bar (v1.2: cảnh báo lệch điểm, vượt barem, cần đối soát) -->
+        <div id="mob-attention-bar" class="hidden em-highlight flex-col !items-stretch gap-2">
+          <div class="flex items-center gap-2.5">
+            <span class="em-ico sm shrink-0"><i class="fa-solid fa-triangle-exclamation"></i></span>
+            <div class="min-w-0 flex-1">
+              <div id="mob-attention-title" class="text-[13px] font-bold leading-snug"></div>
+              <small id="mob-attention-detail" class="leading-snug mt-0.5"></small>
+            </div>
+            <button type="button" id="mob-attention-btn" onclick="focusMobileAttention()" class="px-2.5 py-1.5 rounded-lg bg-white/90 text-slate-900 text-[11px] font-bold shrink-0 shadow-sm">Xem</button>
+          </div>
+          <div id="mob-attention-extra" class="hidden space-y-1 pt-1.5 border-t border-black/15 text-[11px] font-medium"></div>
         </div>
 
         <!-- Score Header -->
@@ -197,6 +209,17 @@
           <div id="res-sympy-box" class="hidden mt-3 text-xs rounded-xl px-3 py-2 border"></div>
           <!-- Telemetry Box -->
           <div id="res-telemetry-box" class="hidden mt-3 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 space-y-1.5 font-mono"></div>
+        </div>
+
+        <!-- Original Exam Photo Strip (v1.2: ảnh bài làm gốc + bấm phóng to) -->
+        <div id="mob-pages-card" class="hidden em-card p-4 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-sky-300">
+              <i class="fa-solid fa-images mr-1.5"></i>Ảnh bài làm gốc (chạm để phóng to)
+            </h3>
+            <span id="mob-pages-count" class="text-[11px] text-slate-400"></span>
+          </div>
+          <div id="mob-pages-strip" class="flex gap-2.5 overflow-x-auto pb-1"></div>
         </div>
 
         <!-- Full Handwriting Transcription -->
@@ -236,7 +259,7 @@
             <button onclick="fillMobileGradebook()" class="flex-1 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs shadow">
               <i class="fa-solid fa-pen-to-square mr-1"></i> Điền vào Bảng
             </button>
-            <a id="mob-gb-download" href="#" class="hidden px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center">
+            <a id="mob-gb-download" href="#" target="_blank" rel="noopener" class="hidden px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center">
               <i class="fa-solid fa-download mr-1"></i> .xlsx
             </a>
           </div>
@@ -325,22 +348,39 @@
       window.location.href = 'https://localhost/?change=1';
     }
 
+    function readApkModeFlag() {
+      try {
+        if (localStorage.getItem('edumark_apk_mode') === '1') return true;
+      } catch (_) {}
+      try {
+        if (sessionStorage.getItem('edumark_apk_mode') === '1') return true;
+      } catch (_) {}
+      return false;
+    }
+
+    function persistApkModeFlag() {
+      try { localStorage.setItem('edumark_apk_mode', '1'); } catch (_) {}
+      try { sessionStorage.setItem('edumark_apk_mode', '1'); } catch (_) {}
+    }
+
     function detectApkMode() {
       try {
         const qp = new URLSearchParams(window.location.search);
-        if (qp.get('from') === 'apk') {
-          sessionStorage.setItem('edumark_apk_mode', '1');
+        const fromParam = qp.get('from') || '';
+        if (fromParam === 'apk') {
+          persistApkModeFlag();
         }
-        if (sessionStorage.getItem('edumark_apk_mode') === '1') {
+        const isApk = fromParam === 'apk' || readApkModeFlag();
+        if (isApk) {
           const srvBtn = document.getElementById('mob-server-btn');
           if (srvBtn) srvBtn.classList.remove('hidden');
         }
         const isInstalled = (
           window.navigator.standalone === true ||
           (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
-          new URLSearchParams(window.location.search).get('from') === 'apk' ||
-          new URLSearchParams(window.location.search).get('from') === 'ios_profile' ||
-          sessionStorage.getItem('edumark_apk_mode') === '1'
+          fromParam === 'apk' ||
+          fromParam === 'ios_profile' ||
+          isApk
         );
         if (isInstalled) {
           const installBtn = document.getElementById('mob-install-btn');
@@ -364,7 +404,7 @@
             const authBadge = keyData.auth_type === 'oauth' ? 'OAuth' : 'Key';
             pill.textContent = `🟢 Live AI: ${disp} (${authBadge}) • ${keyData.model}`;
           } else {
-            pill.textContent = '🟡 Offline Mock (Cài AI Auth Hub trên Desktop để chấm bài thật)';
+            pill.textContent = '🟡 Chế độ dùng thử (Liên hệ Quản trị viên để kích hoạt AI chấm bài thật)';
           }
         } else if (kRes.status === 403) {
           pill.textContent = '🔒 Cần nhập Mã truy cập để kết nối AI';
@@ -521,11 +561,95 @@
       }, 'image/jpeg', 0.92);
     }
 
+    function compressImageFile(file, maxDim = 1800, quality = 0.82) {
+      return new Promise((resolve) => {
+        if (!file) {
+          resolve(file);
+          return;
+        }
+        const mime = String(file.type || '').toLowerCase();
+        const fname = String(file.name || '');
+        const isImage = mime.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(fname);
+        if (!isImage || mime === 'image/svg+xml' || mime === 'image/gif') {
+          resolve(file);
+          return;
+        }
+        let tmpUrl = '';
+        try {
+          tmpUrl = URL.createObjectURL(file);
+        } catch (_) {
+          resolve(file);
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const origW = img.naturalWidth || img.width || 0;
+            const origH = img.naturalHeight || img.height || 0;
+            if (!origW || !origH) {
+              URL.revokeObjectURL(tmpUrl);
+              resolve(file);
+              return;
+            }
+            const longest = Math.max(origW, origH);
+            const scale = longest > maxDim ? (maxDim / longest) : 1;
+            const targetW = Math.max(1, Math.round(origW * scale));
+            const targetH = Math.max(1, Math.round(origH * scale));
+
+            const canvas = document.createElement('canvas');
+            canvas.width = targetW;
+            canvas.height = targetH;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              URL.revokeObjectURL(tmpUrl);
+              resolve(file);
+              return;
+            }
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, targetW, targetH);
+            ctx.drawImage(img, 0, 0, targetW, targetH);
+
+            canvas.toBlob((blob) => {
+              try { canvas.width = 0; canvas.height = 0; } catch (_) {}
+              URL.revokeObjectURL(tmpUrl);
+              if (!blob) {
+                resolve(file);
+                return;
+              }
+              if (scale === 1 && mime === 'image/jpeg' && blob.size >= file.size) {
+                resolve(file);
+                return;
+              }
+              const baseName = (fname || 'page.jpg').replace(/\.[^.]+$/, '');
+              try {
+                const compressed = new File([blob], `${baseName}.jpg`, {
+                  type: 'image/jpeg',
+                  lastModified: file.lastModified || Date.now(),
+                });
+                resolve(compressed);
+              } catch (_) {
+                resolve(file);
+              }
+            }, 'image/jpeg', quality);
+          } catch (_) {
+            try { URL.revokeObjectURL(tmpUrl); } catch (__) {}
+            resolve(file);
+          }
+        };
+        img.onerror = () => {
+          try { URL.revokeObjectURL(tmpUrl); } catch (_) {}
+          resolve(file);
+        };
+        img.src = tmpUrl;
+      });
+    }
+
     async function handleFilesSelected(fileList) {
       if (!fileList || fileList.length === 0) return;
       const maxLim = captureMode === 'class' ? 30 : 10;
-      for (const file of Array.from(fileList)) {
+      for (const rawFile of Array.from(fileList)) {
         if (capturedPages.length >= maxLim) break;
+        const file = await compressImageFile(rawFile, 1800, 0.82);
         const entry = { file, url: URL.createObjectURL(file), quality: null };
         capturedPages.push(entry);
         renderPagesTray();
@@ -544,11 +668,19 @@
     }
 
     function removePage(idx) {
-      capturedPages.splice(idx, 1);
+      const removed = capturedPages.splice(idx, 1);
+      if (removed[0] && removed[0].url) {
+        try { URL.revokeObjectURL(removed[0].url); } catch (_) {}
+      }
       renderPagesTray();
     }
 
     function clearPages() {
+      capturedPages.forEach((p) => {
+        if (p && p.url) {
+          try { URL.revokeObjectURL(p.url); } catch (_) {}
+        }
+      });
       capturedPages = [];
       renderPagesTray();
     }
@@ -681,7 +813,8 @@
         b.className = 'px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border ' + (isAct
           ? 'bg-emerald-600 text-white border-emerald-400'
           : 'bg-slate-900 text-slate-200 border-slate-700');
-        b.textContent = `${rec.student_name} (${rec.ai_total_score}/${rec.total_points}đ)`;
+        const dispScore = rec.final_score != null ? rec.final_score : rec.ai_total_score;
+        b.textContent = `${rec.student_name} (${dispScore}/${rec.total_points}đ)`;
         pills.appendChild(b);
       });
       bar.classList.remove('hidden');
@@ -706,16 +839,288 @@
       }
     }
 
+    // v1.2: Attention Bar (đồng bộ hợp đồng computeAttention với Desktop)
+    let currentMobileAttention = [];
+
+    function computeAttention(data) {
+      const EPS = 0.01;
+      const out = [];
+      if (!data) return out;
+      const total = Number(data.final_score !== null && data.final_score !== undefined ? data.final_score : data.ai_total_score) || 0;
+      const maxTotal = Number(data.total_points) || 0;
+      if (maxTotal > 0 && total > maxTotal + EPS) {
+        out.push({
+          level: 'error',
+          qid: null,
+          title: `Tổng điểm vượt barem: ${total.toFixed(2)} / ${maxTotal.toFixed(1)}đ`,
+          detail: 'Kiểm tra barem hoặc điểm từng câu trước khi duyệt',
+        });
+      }
+      const qrs = data.question_results || [];
+      qrs.forEach((qr) => {
+        const earned = Number(qr.suggested_score ?? qr.earned_points ?? 0);
+        const max = Number(qr.max_score ?? qr.total_points ?? 0);
+        if (max > 0 && earned > max + EPS) {
+          out.push({
+            level: 'error',
+            qid: qr.question_id,
+            title: `${qr.question_id} vượt điểm tối đa`,
+            detail: `AI cho ${earned.toFixed(2)}đ trên tối đa ${max.toFixed(2)}đ`,
+          });
+        }
+      });
+      qrs.forEach((qr) => {
+        const crit = qr.criteria_evaluations || qr.criteria_evaluation || [];
+        if (!crit.length) return;
+        const earned = Number(qr.suggested_score ?? qr.earned_points ?? 0);
+        const sum = crit.reduce((acc, c) => acc + Number(c.earned_points ?? c.score ?? 0), 0);
+        if (Math.abs(sum - earned) > EPS) {
+          const failed = crit.find((c) => c.status !== 'passed' || Number(c.earned_points ?? c.score ?? 0) + EPS < Number(c.max_points ?? c.max_score ?? 0));
+          out.push({
+            level: 'warn',
+            qid: qr.question_id,
+            title: `${qr.question_id}: tiêu chí ${sum.toFixed(2)}đ nhưng câu ghi ${earned.toFixed(2)}đ`,
+            detail: failed && failed.feedback ? String(failed.feedback) : 'Điểm câu lệch tổng điểm tiêu chí · thầy cô xác nhận',
+          });
+        }
+      });
+      qrs.forEach((qr) => {
+        const reasons = Array.isArray(qr.review_reasons) ? qr.review_reasons.filter(Boolean) : [];
+        if (qr.needs_review || reasons.length > 0) {
+          const reason = reasons.length ? reasons.join(' · ') : 'AI chưa chắc chắn ở câu này';
+          out.push({
+            level: 'warn',
+            qid: qr.question_id,
+            title: `${qr.question_id} cần thầy cô xem`,
+            detail: String(reason),
+          });
+        }
+      });
+      return out;
+    }
+
+    function renderMobileAttentionBar(rec) {
+      const bar = document.getElementById('mob-attention-bar');
+      if (!bar) return;
+      currentMobileAttention = computeAttention(rec);
+      if (!currentMobileAttention.length) {
+        bar.classList.add('hidden');
+        return;
+      }
+      const top = currentMobileAttention[0];
+      bar.classList.toggle('is-error', top.level === 'error');
+      document.getElementById('mob-attention-title').textContent = top.title;
+      document.getElementById('mob-attention-detail').textContent = String(top.detail || '').replace(/\$/g, '');
+      document.getElementById('mob-attention-btn').textContent = top.qid ? `Xem ${top.qid}` : 'Xem điểm';
+
+      const extraBox = document.getElementById('mob-attention-extra');
+      if (currentMobileAttention.length > 1) {
+        extraBox.innerHTML = currentMobileAttention.slice(1).map((a) =>
+          `<div class="leading-snug">• <strong>${mobEscapeHtml(a.title)}</strong>${a.detail ? ': ' + mobEscapeHtml(String(a.detail).replace(/\$/g, '')) : ''}</div>`
+        ).join('');
+        extraBox.classList.remove('hidden');
+      } else {
+        extraBox.innerHTML = '';
+        extraBox.classList.add('hidden');
+      }
+      bar.classList.remove('hidden');
+    }
+
+    function focusMobileAttention() {
+      const top = currentMobileAttention[0];
+      if (!top || !top.qid) {
+        const scoreInp = document.getElementById('override-score-input');
+        if (scoreInp) scoreInp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      const card = Array.from(document.querySelectorAll('#res-criteria [data-mob-qid]'))
+        .find((el) => el.dataset.mobQid === top.qid);
+      if (card) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        card.classList.add('ring-2', 'ring-amber-400');
+        setTimeout(() => card.classList.remove('ring-2', 'ring-amber-400'), 1800);
+      }
+    }
+
+    // v1.2: Original Exam Photo Strip + Lightbox Zoom
+    let currentMobilePages = [];
+    let mobLightboxIdx = 0;
+    let mobLightboxZoom = 1;
+
+    function decorateMobileMediaUrl(rawUrl) {
+      return window.EduMarkAccess ? window.EduMarkAccess.decorateDownloadUrl(rawUrl) : rawUrl;
+    }
+
+    function renderMobilePagesStrip() {
+      const card = document.getElementById('mob-pages-card');
+      const strip = document.getElementById('mob-pages-strip');
+      const countEl = document.getElementById('mob-pages-count');
+      if (!card || !strip) return;
+      if (!currentMobilePages.length) {
+        card.classList.add('hidden');
+        strip.innerHTML = '';
+        return;
+      }
+      countEl.textContent = `${currentMobilePages.length} trang`;
+      strip.innerHTML = '';
+      currentMobilePages.forEach((p, idx) => {
+        const qNames = (p.questions || []).map((q) => (typeof q === 'string' ? q : q.question_id)).filter(Boolean).join(', ');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.onclick = () => openMobileLightbox(idx);
+        btn.className = 'shrink-0 w-24 rounded-xl overflow-hidden border border-slate-700 bg-slate-900 text-left active:scale-95 transition';
+        const imgUrl = decorateMobileMediaUrl(p.url);
+        btn.innerHTML = `
+          <div class="relative w-24 h-28 bg-slate-950 flex items-center justify-center overflow-hidden">
+            <img src="${mobEscapeHtml(imgUrl)}" alt="Trang ${Number(p.page_no) || (idx + 1)}" loading="lazy" class="w-full h-full object-cover" onerror="this.dataset.broken='1';this.classList.add('hidden');this.nextElementSibling.classList.remove('hidden');" />
+            <span class="hidden text-[10px] text-slate-500 px-1 text-center">Không có ảnh</span>
+            <span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/85 text-[10px] font-bold text-white">Tr.${Number(p.page_no) || (idx + 1)}</span>
+            <span class="absolute bottom-1 right-1 w-5 h-5 rounded-full bg-slate-950/80 text-white text-[9px] flex items-center justify-center"><i class="fa-solid fa-magnifying-glass-plus"></i></span>
+          </div>
+          <div class="px-1.5 py-1 text-[10px] text-slate-300 truncate">${mobEscapeHtml(qNames || p.source_file || ('Trang ' + (Number(p.page_no) || (idx + 1))))}</div>
+        `;
+        strip.appendChild(btn);
+      });
+      card.classList.remove('hidden');
+    }
+
+    async function loadMobileResultPages(rec) {
+      const card = document.getElementById('mob-pages-card');
+      currentMobilePages = [];
+      if (!rec || !rec.submission_id || String(rec.submission_id).startsWith('sub_demo')) {
+        if (card) card.classList.add('hidden');
+        return;
+      }
+      const sid = rec.submission_id;
+      const encodedSid = encodeURIComponent(sid);
+      if (Array.isArray(rec.pages) && rec.pages.length > 0) {
+        currentMobilePages = rec.pages.map((p, idx) => {
+          const pNo = Number(p.page_no) || (idx + 1);
+          return {
+            page_no: pNo,
+            source_file: p.source_file || `Trang ${pNo}`,
+            url: p.url || `/api/v1/submissions/${encodedSid}/pages/${pNo}`,
+            questions: p.questions || [],
+          };
+        });
+      } else {
+        const count = Math.max(0, Number(rec.page_count) || 0);
+        for (let i = 1; i <= count; i++) {
+          currentMobilePages.push({
+            page_no: i,
+            source_file: `Trang ${i}`,
+            url: `/api/v1/submissions/${encodedSid}/pages/${i}`,
+            questions: [],
+          });
+        }
+      }
+      renderMobilePagesStrip();
+
+      try {
+        const res = await fetch(`/api/v1/submissions/${encodedSid}/pages`);
+        if (!res.ok) return;
+        if (!currentRecord || currentRecord.submission_id !== sid) return;
+        const serverPages = await res.json();
+        if (Array.isArray(serverPages)) {
+          currentMobilePages = serverPages.map((p, idx) => {
+            const pNo = Number(p.page_no) || (idx + 1);
+            return {
+              page_no: pNo,
+              source_file: p.source_file || `Trang ${pNo}`,
+              url: p.url || `/api/v1/submissions/${encodedSid}/pages/${pNo}`,
+              questions: p.questions || [],
+            };
+          });
+          renderMobilePagesStrip();
+        }
+      } catch (_) {}
+    }
+
+    function applyMobileLightboxZoom() {
+      const img = document.getElementById('mob-lb-img');
+      const pct = document.getElementById('mob-lb-zoom-pct');
+      if (!img) return;
+      if (mobLightboxZoom <= 1.01) {
+        img.style.width = '';
+        img.style.maxWidth = '100%';
+        img.style.maxHeight = '100%';
+      } else {
+        img.style.width = `${Math.round(mobLightboxZoom * 100)}%`;
+        img.style.maxWidth = 'none';
+        img.style.maxHeight = 'none';
+      }
+      if (pct) pct.textContent = `${Math.round(mobLightboxZoom * 100)}%`;
+    }
+
+    function openMobileLightbox(idx) {
+      if (!currentMobilePages.length) return;
+      mobLightboxIdx = Math.max(0, Math.min(currentMobilePages.length - 1, idx));
+      mobLightboxZoom = 1;
+      const p = currentMobilePages[mobLightboxIdx];
+      const img = document.getElementById('mob-lb-img');
+      img.src = decorateMobileMediaUrl(p.url);
+      applyMobileLightboxZoom();
+
+      const qNames = (p.questions || []).map((q) => (typeof q === 'string' ? q : q.question_id)).filter(Boolean).join(', ');
+      document.getElementById('mob-lb-title').textContent = `Trang ${p.page_no}/${currentMobilePages.length}` + (p.source_file ? ` · ${p.source_file}` : '');
+      document.getElementById('mob-lb-sub').textContent = qNames ? `Câu nhận diện: ${qNames}` : 'Chạm vào ảnh hoặc dùng nút +/- để phóng to';
+      const nav = document.getElementById('mob-lb-nav');
+      if (nav) {
+        nav.classList.toggle('hidden', currentMobilePages.length <= 1);
+        document.getElementById('mob-lb-counter').textContent = `${mobLightboxIdx + 1} / ${currentMobilePages.length}`;
+      }
+      const vp = document.getElementById('mob-lb-viewport');
+      if (vp) { vp.scrollTop = 0; vp.scrollLeft = 0; }
+      document.getElementById('mob-lightbox-modal').classList.remove('hidden');
+    }
+
+    function closeMobileLightbox() {
+      const modal = document.getElementById('mob-lightbox-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function stepMobileLightbox(delta) {
+      if (currentMobilePages.length <= 1) return;
+      const next = (mobLightboxIdx + delta + currentMobilePages.length) % currentMobilePages.length;
+      openMobileLightbox(next);
+    }
+
+    function zoomMobileLightbox(delta) {
+      mobLightboxZoom = Math.max(1, Math.min(3.5, Math.round((mobLightboxZoom + delta) * 100) / 100));
+      applyMobileLightboxZoom();
+    }
+
+    function resetMobileLightboxZoom() {
+      mobLightboxZoom = 1;
+      applyMobileLightboxZoom();
+    }
+
+    function toggleMobileLightboxTapZoom() {
+      mobLightboxZoom = mobLightboxZoom > 1.2 ? 1 : 2;
+      applyMobileLightboxZoom();
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeMobileLightbox();
+    });
+
     function renderResult(rec) {
       document.getElementById('result-empty').classList.add('hidden');
       document.getElementById('result-content').classList.remove('hidden');
 
       document.getElementById('res-exam-title').textContent = rec.exam_title || rec.exam_id;
       document.getElementById('res-student-name').textContent = rec.student_name || 'Học sinh ẩn danh';
-      document.getElementById('res-meta').textContent = `${rec.page_count || 1} trang · Mã: ${rec.submission_id}` + (rec.cache_hit ? ' · ⚡ Cache' : '');
       const score = rec.final_score != null ? rec.final_score : rec.ai_total_score;
+      const hasOverride = rec.final_score != null && Math.abs(Number(rec.final_score) - Number(rec.ai_total_score || 0)) > 0.001;
+      document.getElementById('res-meta').textContent =
+        `${rec.page_count || 1} trang · Mã: ${rec.submission_id}` +
+        (hasOverride ? ` · AI gốc: ${rec.ai_total_score}đ` : '') +
+        (rec.cache_hit ? ' · ⚡ Cache' : '');
       document.getElementById('res-score').textContent = score;
       document.getElementById('res-max').textContent = rec.total_points || 10;
+
+      renderMobileAttentionBar(rec);
+      loadMobileResultPages(rec);
 
       const badge = document.getElementById('res-status-badge');
       if (rec.status === 'APPROVED') {
@@ -783,7 +1188,7 @@
           const wrapped = (content.includes('\\') || content.includes('=')) && !content.includes('$') ? `$${content}$` : content;
           div.innerHTML = `
             <div class="flex items-center justify-between text-[10px] text-slate-400 mb-1">
-              <span>Trang ${Number(l.page_no) || 1} · Dòng ${Number(l.line_no) || 1}</span>
+              <span>${q.question_id ? mobEscapeHtml(q.question_id) + ' · ' : ''}Trang ${Number(l.page_no) || 1} · Dòng ${Number(l.line_no) || 1}</span>
               <span>${strike ? 'Đã gạch bỏ' : (Math.round((l.confidence || 0.9) * 100) + '%')}</span>
             </div>
             <div class="overflow-x-auto">${wrapped}</div>
@@ -793,31 +1198,77 @@
       });
       document.getElementById('res-ocr-count').textContent = `${lineCount} dòng`;
 
-      // Criteria breakdown
+      // Criteria breakdown grouped cleanly by question_id (with review_reasons)
       const critBox = document.getElementById('res-criteria');
       critBox.innerHTML = '';
       let summaryComments = [];
-      (rec.question_results || []).forEach((qr) => {
-        if (qr.teacher_summary_comment) summaryComments.push(qr.teacher_summary_comment);
-        (qr.criteria_evaluations || []).forEach((c) => {
+      const qList = rec.question_results || [];
+      qList.forEach((qr) => {
+        if (qr.teacher_summary_comment) {
+          summaryComments.push((qList.length > 1 ? `[${qr.question_id}] ` : '') + qr.teacher_summary_comment);
+        }
+        const qEarned = Number(qr.suggested_score ?? qr.earned_points ?? 0);
+        const qMax = Number(qr.max_score ?? qr.total_points ?? 0);
+        const isOver = qMax > 0 && qEarned > qMax + 0.01;
+        const isFull = qMax > 0 && qEarned + 0.01 >= qMax && !isOver;
+        const qScoreColor = isOver ? 'text-rose-300' : (isFull ? 'text-emerald-300' : 'text-amber-300');
+
+        const group = document.createElement('div');
+        group.className = 'rounded-xl border border-slate-700/80 bg-slate-900/50 p-3 space-y-2 transition';
+        group.dataset.mobQid = qr.question_id || '';
+
+        const header = document.createElement('div');
+        header.className = 'flex items-center justify-between gap-2 pb-1.5 border-b border-slate-700/70';
+        header.innerHTML = `
+          <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+            <span class="text-xs font-extrabold text-slate-100">${mobEscapeHtml(qr.question_id || 'Câu hỏi')}</span>
+            ${qr.error_propagation_detected ? '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">Chấm nối tiếp</span>' : ''}
+            ${qr.needs_review ? '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">⚠ Cần xem</span>' : ''}
+          </div>
+          <span class="text-xs font-mono font-bold ${qScoreColor} shrink-0">${qEarned.toFixed(2)}/${qMax.toFixed(2)}đ</span>
+        `;
+        group.appendChild(header);
+
+        const reasons = Array.isArray(qr.review_reasons) ? qr.review_reasons.filter(Boolean) : [];
+        if (qr.needs_review || reasons.length > 0) {
+          const rBox = document.createElement('div');
+          rBox.className = 'p-2 rounded-lg bg-amber-500/15 border border-amber-500/40 text-[11px] text-amber-200 leading-snug';
+          const textList = reasons.length ? reasons.join(' · ') : 'AI đề nghị giáo viên đối soát lại câu này.';
+          rBox.innerHTML = `<i class="fa-solid fa-circle-exclamation mr-1"></i><strong>Cần đối soát:</strong> ${mobEscapeHtml(textList)}`;
+          group.appendChild(rBox);
+        }
+
+        const criteria = qr.criteria_evaluations || qr.criteria_evaluation || [];
+        criteria.forEach((c) => {
           const color = c.status === 'passed'
             ? 'border-emerald-500/30 bg-emerald-500/10'
             : c.status === 'partial'
             ? 'border-amber-500/30 bg-amber-500/10'
             : 'border-rose-500/30 bg-rose-500/10';
+          const earnedPt = c.earned_points != null ? c.earned_points : (c.score || 0);
+          const maxPt = c.max_points != null ? c.max_points : (c.max_score || 0);
           const item = document.createElement('div');
-          item.className = `p-3 rounded-xl border ${color}`;
+          item.className = `p-2.5 rounded-xl border ${color}`;
           item.innerHTML = `
-            <div class="flex items-center justify-between text-xs font-bold">
+            <div class="flex items-center justify-between gap-2 text-xs font-bold">
               <span>${mobEscapeHtml(c.name || c.criterion_id)}</span>
-              <span>${c.earned_points}/${c.max_points}đ</span>
+              <span class="font-mono shrink-0">${earnedPt}/${maxPt}đ</span>
             </div>
             <p class="text-[11px] text-slate-300 mt-1">${mobEscapeHtml(c.feedback || '')}</p>
           `;
-          critBox.appendChild(item);
+          group.appendChild(item);
         });
+
+        if (qList.length > 1 && qr.teacher_summary_comment) {
+          const qCmt = document.createElement('p');
+          qCmt.className = 'text-[11px] text-indigo-300 italic pt-0.5';
+          qCmt.textContent = '💬 ' + qr.teacher_summary_comment;
+          group.appendChild(qCmt);
+        }
+
+        critBox.appendChild(group);
       });
-      document.getElementById('res-comment').textContent = '💬 Lời phê đề xuất: ' + (summaryComments.join(' ') || 'Đã chấm xong.');
+      document.getElementById('res-comment').textContent = '💬 Lời phê đề xuất: ' + (summaryComments.join(' • ') || 'Đã chấm xong.');
 
       document.getElementById('override-score-input').value = score;
       document.getElementById('override-score-input').max = rec.total_points || 10;
@@ -953,29 +1404,48 @@
 
     async function approveCurrent() {
       if (!currentRecord) return;
-      const newScore = parseFloat(document.getElementById('override-score-input').value || '0');
-      const note = document.getElementById('teacher-note-input').value.trim();
-      const overrides = {};
-      if (currentRecord.question_results && currentRecord.question_results.length === 1) {
-        overrides[currentRecord.question_results[0].question_id] = newScore;
+      const newScore = parseFloat(document.getElementById('override-score-input').value);
+      const maxPts = Number(currentRecord.total_points || 10);
+      if (!Number.isFinite(newScore) || newScore < 0 || newScore > maxPts) {
+        alert(`Điểm chốt phải nằm trong khoảng 0 đến ${maxPts}.`);
+        return;
       }
+      const note = document.getElementById('teacher-note-input').value.trim();
+      const qList = currentRecord.question_results || [];
+      const overrides = {};
+      if (qList.length === 1 && qList[0] && qList[0].question_id) {
+        const qMax = Number(qList[0].max_score || qList[0].total_points || maxPts);
+        if (newScore <= qMax) {
+          overrides[qList[0].question_id] = newScore;
+        }
+      }
+
+      const payload = {
+        submission_id: currentRecord.submission_id,
+        score_overrides: overrides,
+        final_score_override: newScore,
+        teacher_note: note,
+        approve: true,
+      };
 
       const res = await fetch('/api/v1/submissions/review', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          submission_id: currentRecord.submission_id,
-          score_overrides: overrides,
-          final_score_override: newScore,
-          teacher_note: note,
-          approve: true
-        })
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
-        alert('Lỗi chốt điểm!');
+        const errData = await res.json().catch(() => ({}));
+        const errMsg = (errData.detail && errData.detail.message) || errData.detail || 'Lỗi chốt điểm!';
+        alert('Lỗi chốt điểm: ' + errMsg);
         return;
       }
       currentRecord = await res.json();
+      if (currentMobileBatch && Array.isArray(currentMobileBatch.students)) {
+        currentMobileBatch.students = currentMobileBatch.students.map((s) =>
+          s.submission_id === currentRecord.submission_id ? currentRecord : s
+        );
+        renderMobileClassBar(currentMobileBatch);
+      }
       renderResult(currentRecord);
       alert('✅ Đã chốt điểm và lưu bền vững vào SQLite!');
     }
@@ -1073,15 +1543,6 @@
       }
     }
 
-    function applyMobileAdminTokenFromGate() {
-      const tok = (document.getElementById('mob-gate-admin-token-input')?.value || '').trim();
-      if (window.EduMarkAccess) {
-        window.EduMarkAccess.setAdminToken(tok);
-        window.EduMarkAccess.closeAccessGateModal();
-      }
-      initApp();
-    }
-
     // v0.7: Sáng/Tối dùng chung hợp đồng localStorage['theme'] với Desktop (static/theme.js)
     function toggleThemeMobile() {
       const isDark = window.emSetTheme(window.emIsDark() ? 'light' : 'dark');
@@ -1132,7 +1593,7 @@
       <div id="mob-gate-feedback-msg" class="hidden"></div>
 
       <div class="flex flex-col gap-1.5">
-        <label class="text-xs font-bold text-slate-200">Mã truy cập (`Access Key`):</label>
+        <label class="text-xs font-bold text-slate-200">Mã truy cập (Access Key):</label>
         <div class="flex gap-2">
           <input id="mob-gate-access-key-input" type="text" placeholder="VD: GV-TOAN-01" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono uppercase text-slate-100 focus:outline-none focus:border-indigo-500" />
           <button type="button" id="mob-gate-activate-btn" onclick="activateMobileAccessKey()" class="em-btn em-btn-primary em-btn-sm !h-[38px]">
@@ -1141,16 +1602,33 @@
         </div>
       </div>
 
-      <details class="border-t border-slate-700 pt-2.5 text-xs">
-        <summary class="cursor-pointer font-semibold text-slate-400">
-          <i class="fa-solid fa-user-shield text-amber-400 mr-1"></i>Mở khóa bằng Admin Token (Quản trị viên)
-        </summary>
-        <div class="mt-2 flex gap-2">
-          <input id="mob-gate-admin-token-input" type="password" placeholder="Nhập X-Admin-Token" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-100" />
-          <button type="button" onclick="applyMobileAdminTokenFromGate()" class="px-3 py-2 rounded-xl bg-amber-600 text-white font-bold shrink-0">Lưu</button>
-        </div>
-        <a href="/" class="inline-block mt-2 text-[11px] text-indigo-400 font-semibold">→ Mở giao diện Desktop để vào Trung tâm Quản trị CRUD</a>
-      </details>
+      <p class="border-t border-slate-700 pt-2.5 text-[11px] text-slate-400 leading-relaxed">
+        Nếu chưa có Mã truy cập hoặc thiết bị chưa được mở khóa, hãy gửi <strong>Mã thiết bị</strong> phía trên cho Quản trị viên nhà trường.
+      </p>
+    </div>
+  </div>
+
+  <!-- Photo Lightbox Zoom Modal (v1.2) -->
+  <div id="mob-lightbox-modal" class="hidden fixed inset-0 bg-black/95 z-50 flex flex-col">
+    <div class="flex items-center justify-between gap-2 px-4 py-3 bg-slate-950/95 border-b border-slate-800 shrink-0">
+      <div class="min-w-0">
+        <p id="mob-lb-title" class="text-xs font-bold text-white truncate">Trang 1</p>
+        <p id="mob-lb-sub" class="text-[10px] text-slate-400 truncate"></p>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" onclick="zoomMobileLightbox(-0.35)" class="w-9 h-9 rounded-lg bg-slate-800 text-white text-sm font-bold" title="Thu nhỏ">-</button>
+        <button type="button" onclick="resetMobileLightboxZoom()" id="mob-lb-zoom-pct" class="px-2 h-9 rounded-lg bg-slate-800 text-slate-200 text-xs font-mono font-bold">100%</button>
+        <button type="button" onclick="zoomMobileLightbox(0.35)" class="w-9 h-9 rounded-lg bg-slate-800 text-white text-sm font-bold" title="Phóng to">+</button>
+        <button type="button" onclick="closeMobileLightbox()" class="w-9 h-9 rounded-lg bg-rose-600/90 text-white text-sm ml-1" title="Đóng"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+    </div>
+    <div id="mob-lb-viewport" class="flex-1 overflow-auto flex items-center justify-center p-3">
+      <img id="mob-lb-img" src="" alt="Ảnh bài làm gốc" onclick="toggleMobileLightboxTapZoom()" class="max-w-full max-h-full object-contain rounded-lg cursor-zoom-in" />
+    </div>
+    <div id="mob-lb-nav" class="hidden flex items-center justify-between gap-2 px-4 py-2.5 bg-slate-950/95 border-t border-slate-800 shrink-0">
+      <button type="button" onclick="stepMobileLightbox(-1)" class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-semibold"><i class="fa-solid fa-chevron-left mr-1"></i>Trang trước</button>
+      <span id="mob-lb-counter" class="text-xs font-mono text-slate-300">1 / 1</span>
+      <button type="button" onclick="stepMobileLightbox(1)" class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-semibold">Trang sau<i class="fa-solid fa-chevron-right ml-1"></i></button>
     </div>
   </div>
 </body>

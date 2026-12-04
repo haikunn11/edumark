@@ -131,6 +131,10 @@ async def access_guard_middleware(request: Request, call_next):
 
 
 origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()] or ["*"]
+if "*" not in origins:
+    for _cap_origin in ("https://localhost", "capacitor://localhost"):
+        if _cap_origin not in origins:
+            origins.append(_cap_origin)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,

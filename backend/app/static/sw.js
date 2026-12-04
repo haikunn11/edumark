@@ -1,5 +1,5 @@
-const CACHE_NAME = 'edumark-pwa-v0.9.0';
-const LEGACY_CACHES = ['edumark-pwa-v0.7.0'];
+const CACHE_NAME = 'edumark-pwa-v1.2.0';
+const LEGACY_CACHES = ['edumark-pwa-v0.7.0', 'edumark-pwa-v0.9.0'];
 const APP_SHELL = [
   '/app',
   '/install',

@@ -115,6 +115,10 @@ def _has_hard_conflict(cluster_pages: list[PageProfile], candidate: PageProfile)
         return True
 
     # 3. Trùng mã câu hoàn chỉnh (vd cả 2 ảnh đều làm Câu 2a, hoặc cả 2 đều làm Bài 3)
+    # Nếu cùng Họ tên rõ ràng (`c_name in cluster_names`), không tách vì học sinh có thể viết tiếp 1 câu dài sang trang 2
+    if c_name and cluster_names and c_name in cluster_names:
+        return False
+
     overlap = c_qids.intersection(cluster_qids)
     # Bỏ qua nhãn chung chung kiểu "Câu chưa đánh số"
     meaningful_overlap = {q for q in overlap if q != "Câu chưa đánh số"}

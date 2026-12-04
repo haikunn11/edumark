@@ -4,6 +4,7 @@ from copy import copy
 import io
 import os
 import re
+import threading
 import unicodedata
 import uuid
 
@@ -14,6 +15,30 @@ from openpyxl.utils import get_column_letter
 from backend.app.core.database import db
 from backend.app.models.schemas import SubmissionGradingRecord
 from backend.app.services.folder_reassembler import normalize_question_id
+
+_GRADEBOOK_LOCK = threading.Lock()
+
+
+def _sanitize_excel_text(value: str) -> str:
+    """Chống Excel Formula Injection khi ghi chuỗi văn bản (tên học sinh, nhận xét)."""
+    s = str(value or "")
+    if not s:
+        return s
+    if s[0] in ("=", "+", "-", "@", "\t", "\r") or s.lstrip()[:1] in ("=", "+", "-", "@"):
+        return "'" + s
+    return s
+
+
+def _safe_name_token_match(norm_target: str, norm_cell: str) -> bool:
+    """Khớp tên học sinh theo ranh giới từ/token an toàn (tránh 'an' khớp nhầm 'tran minh quan')."""
+    t_toks = norm_target.split()
+    c_toks = norm_cell.split()
+    if not t_toks or not c_toks:
+        return False
+    shorter, longer = (t_toks, c_toks) if len(t_toks) <= len(c_toks) else (c_toks, t_toks)
+    if len(shorter) == 1:
+        return shorter[0] == longer[-1]
+    return set(shorter).issubset(set(longer))
 
 
 def _gradebooks_dir() -> str:
@@ -218,7 +243,7 @@ def create_gradebook(
         if stt_col:
             ws.cell(row=r_idx, column=stt_col, value=idx)
         if name_col:
-            ws.cell(row=r_idx, column=name_col, value=stu)
+            ws.cell(row=r_idx, column=name_col, value=_sanitize_excel_text(stu))
         for c in range(1, len(headers) + 1):
             c_cell = ws.cell(row=r_idx, column=c)
             c_cell.font = normal_font
@@ -310,32 +335,33 @@ def update_gradebook_config(
     note_col: int | None = None,
     add_column_name: str = "",
 ) -> dict:
-    meta = db.get_gradebook(gradebook_id)
-    if not meta:
-        raise FileNotFoundError(f"Không tìm thấy bảng điểm '{gradebook_id}'.")
+    with _GRADEBOOK_LOCK:
+        meta = db.get_gradebook(gradebook_id)
+        if not meta:
+            raise FileNotFoundError(f"Không tìm thấy bảng điểm '{gradebook_id}'.")
 
-    fpath = meta["file_path"]
-    header_row = int(meta.get("header_row") or 1)
-    if (add_column_name or "").strip():
-        wb = openpyxl.load_workbook(fpath)
-        ws = wb.active
-        new_c = _append_header_column(ws, header_row, add_column_name.strip())
-        wb.save(fpath)
-        if score_col is None:
-            meta["score_col"] = new_c
+        fpath = meta["file_path"]
+        header_row = int(meta.get("header_row") or 1)
+        if (add_column_name or "").strip():
+            wb = openpyxl.load_workbook(fpath)
+            ws = wb.active
+            new_c = _append_header_column(ws, header_row, add_column_name.strip())
+            wb.save(fpath)
+            if score_col is None:
+                meta["score_col"] = new_c
 
-    if name_col is not None and name_col >= 1:
-        meta["name_col"] = int(name_col)
-    if score_col is not None and score_col >= 1:
-        meta["score_col"] = int(score_col)
-    if note_col is not None and note_col >= 0:
-        meta["note_col"] = int(note_col)
+        if name_col is not None and name_col >= 1:
+            meta["name_col"] = int(name_col)
+        if score_col is not None and score_col >= 1:
+            meta["score_col"] = int(score_col)
+        if note_col is not None and note_col >= 0:
+            meta["note_col"] = int(note_col)
 
-    db.save_gradebook(meta)
-    return read_gradebook_preview(gradebook_id)
+        db.save_gradebook(meta)
+        return read_gradebook_preview(gradebook_id)
 
 
-def fill_submission_into_gradebook(
+def _fill_submission_into_gradebook_unlocked(
     gradebook_id: str,
     record: SubmissionGradingRecord,
     target_row: int | None = None,
@@ -344,12 +370,6 @@ def fill_submission_into_gradebook(
     student_name_override: str | None = None,
     auto_append: bool = True,
 ) -> dict:
-    """
-    Điền điểm 1 bài nộp vào đúng hàng (row) và cột (column) trong Bảng điểm Excel.
-    - Nếu chỉ định `target_row`: ghi chính xác vào dòng đó.
-    - Nếu không: tự khớp theo tên học sinh (không phân biệt dấu tiếng Việt), nếu chưa có thì thêm dòng mới.
-    - Tự động điền thêm điểm từng câu (`Câu 1`, `Câu 2a`...) nếu bảng có cột trùng tên câu hỏi.
-    """
     meta = db.get_gradebook(gradebook_id)
     if not meta:
         raise FileNotFoundError(f"Không tìm thấy bảng điểm '{gradebook_id}'.")
@@ -385,8 +405,8 @@ def fill_submission_into_gradebook(
         chosen_row = int(target_row)
         match_mode = "exact_row"
     else:
-        # Khớp chính xác trước, rồi tới khớp gần đúng (chứa tên)
-        fuzzy_cand = 0
+        # Khớp chính xác trước, rồi tới khớp gần đúng an toàn theo token (chỉ khớp nếu duy nhất)
+        fuzzy_cands: list[int] = []
         for r in range(header_row + 1, last_data_row + 1):
             cell_name = str(ws.cell(row=r, column=eff_name_col).value or "").strip()
             if not cell_name:
@@ -396,10 +416,10 @@ def fill_submission_into_gradebook(
                 chosen_row = r
                 match_mode = "exact_name"
                 break
-            if not fuzzy_cand and norm_target and (norm_target in norm_cell or norm_cell in norm_target):
-                fuzzy_cand = r
-        if not chosen_row and fuzzy_cand:
-            chosen_row = fuzzy_cand
+            if norm_target and _safe_name_token_match(norm_target, norm_cell):
+                fuzzy_cands.append(r)
+        if not chosen_row and len(fuzzy_cands) == 1:
+            chosen_row = fuzzy_cands[0]
             match_mode = "fuzzy_matched"
 
     if not chosen_row:
@@ -411,15 +431,15 @@ def fill_submission_into_gradebook(
         col1_h = _norm_vi_name(str(ws.cell(row=header_row, column=1).value or ""))
         if "stt" in col1_h and eff_name_col != 1:
             ws.cell(row=chosen_row, column=1, value=max(1, chosen_row - header_row))
-        ws.cell(row=chosen_row, column=eff_name_col, value=eff_name)
+        ws.cell(row=chosen_row, column=eff_name_col, value=_sanitize_excel_text(eff_name))
     elif match_mode == "exact_row" and not str(ws.cell(row=chosen_row, column=eff_name_col).value or "").strip():
-        ws.cell(row=chosen_row, column=eff_name_col, value=eff_name)
+        ws.cell(row=chosen_row, column=eff_name_col, value=_sanitize_excel_text(eff_name))
 
     final_score = round(float(record.final_score if record.final_score is not None else record.ai_total_score), 2)
     ws.cell(row=chosen_row, column=eff_score_col, value=final_score)
 
     if eff_note_col > 0 and eff_note_col != eff_score_col:
-        ws.cell(row=chosen_row, column=eff_note_col, value=_build_concise_comment(record))
+        ws.cell(row=chosen_row, column=eff_note_col, value=_sanitize_excel_text(_build_concise_comment(record)))
 
     # Tự điền điểm từng câu + Trạng thái nếu bảng có cột trùng tên
     q_score_by_canon = {
@@ -451,6 +471,33 @@ def fill_submission_into_gradebook(
     return preview
 
 
+def fill_submission_into_gradebook(
+    gradebook_id: str,
+    record: SubmissionGradingRecord,
+    target_row: int | None = None,
+    score_col: int | None = None,
+    note_col: int | None = None,
+    student_name_override: str | None = None,
+    auto_append: bool = True,
+) -> dict:
+    """
+    Điền điểm 1 bài nộp vào đúng hàng (row) và cột (column) trong Bảng điểm Excel.
+    - Nếu chỉ định `target_row`: ghi chính xác vào dòng đó.
+    - Nếu không: tự khớp theo tên học sinh (không phân biệt dấu tiếng Việt), nếu chưa có thì thêm dòng mới.
+    - Tự động điền thêm điểm từng câu (`Câu 1`, `Câu 2a`...) nếu bảng có cột trùng tên câu hỏi.
+    """
+    with _GRADEBOOK_LOCK:
+        return _fill_submission_into_gradebook_unlocked(
+            gradebook_id=gradebook_id,
+            record=record,
+            target_row=target_row,
+            score_col=score_col,
+            note_col=note_col,
+            student_name_override=student_name_override,
+            auto_append=auto_append,
+        )
+
+
 def fill_batch_into_gradebook(
     gradebook_id: str,
     records: list[SubmissionGradingRecord],
@@ -461,25 +508,26 @@ def fill_batch_into_gradebook(
     """Điền trọn bộ nhiều học sinh (kết quả chấm folder) vào Bảng điểm Excel."""
     if not records:
         raise ValueError("Không có bản ghi học sinh nào để điền vào bảng.")
-    filled_rows: list[dict] = []
-    preview: dict = {}
-    for rec in records:
-        preview = fill_submission_into_gradebook(
-            gradebook_id=gradebook_id,
-            record=rec,
-            target_row=None,
-            score_col=score_col,
-            note_col=note_col,
-            auto_append=auto_append,
-        )
-        filled_rows.append(
-            {
-                "submission_id": rec.submission_id,
-                "student_name": preview["filled_student"],
-                "row_index": preview["filled_row_index"],
-                "match_mode": preview["match_mode"],
-                "score": preview["filled_score"],
-            }
-        )
-    preview["filled_batch"] = filled_rows
-    return preview
+    with _GRADEBOOK_LOCK:
+        filled_rows: list[dict] = []
+        preview: dict = {}
+        for rec in records:
+            preview = _fill_submission_into_gradebook_unlocked(
+                gradebook_id=gradebook_id,
+                record=rec,
+                target_row=None,
+                score_col=score_col,
+                note_col=note_col,
+                auto_append=auto_append,
+            )
+            filled_rows.append(
+                {
+                    "submission_id": rec.submission_id,
+                    "student_name": preview["filled_student"],
+                    "row_index": preview["filled_row_index"],
+                    "match_mode": preview["match_mode"],
+                    "score": preview["filled_score"],
+                }
+            )
+        preview["filled_batch"] = filled_rows
+        return preview

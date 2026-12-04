@@ -1,7 +1,7 @@
 {
   "name": "edumark-ai-mobile",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Android APK wrapper for EduMark AI",
   "scripts": {
     "configure": "node scripts/configure-android.mjs"

@@ -16,15 +16,143 @@ from backend.app.models.schemas import ExtractedQuestion, LineType, MathVerifica
 _TRANSFORMS = standard_transformations + (implicit_multiplication_application, convert_xor)
 
 
+def _extract_braced_group(s: str, start: int) -> tuple[str, int] | None:
+    """Đọc một nhóm `{...}` cân bằng ngoặc bắt đầu tại hoặc sau `start` (bỏ qua khoảng trắng)."""
+    n = len(s)
+    pos = start
+    while pos < n and s[pos].isspace():
+        pos += 1
+    if pos >= n or s[pos] != "{":
+        return None
+    depth = 0
+    for i in range(pos, n):
+        ch = s[i]
+        if ch in ("{", "}") and i > 0 and s[i - 1] == "\\":
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return s[pos + 1 : i], i + 1
+    return None
+
+
+_FRAC_CMD_RE = re.compile(r"\\[dt]?frac(?![a-zA-Z])")
+_FRAC_SHORT_DIGIT_RE = re.compile(r"\\[dt]?frac([0-9])([0-9])(?![0-9])")
+_FRAC_SHORT_ALPHA_RE = re.compile(r"\\[dt]?frac\s*([a-zA-Z])\s*([a-zA-Z])(?![a-zA-Z])")
+_SQRT_CMD_RE = re.compile(r"\\sqrt(?![a-zA-Z])")
+_CASE_BRANCH_RE = re.compile(
+    r"(?:\bth\s*\d*\b|trường\s*hợp|truong\s*hop|\bhoặc\b|\bhoac\b|\bvới\b|\bvoi\b|\bnếu\b|\bneu\b|\bkhi\b)",
+    re.IGNORECASE,
+)
+
+
 def _latex_frac_to_ascii(expr: str) -> str:
-    """Chuyển \\frac{a}{b} (kể cả lồng 1 cấp) thành ((a)/(b))."""
-    pattern = re.compile(r"\\frac\{([^{}]+)\}\{([^{}]+)\}")
-    prev = None
+    """Chuyển \\frac/\\dfrac/\\tfrac (hỗ trợ ngoặc lồng nhau như \\frac{\\sqrt{4}}{2}, \\frac{x^{2}-1}{x-1} & \\frac12) thành ((a)/(b))."""
     cur = expr
-    while prev != cur:
-        prev = cur
-        cur = pattern.sub(r"((\1)/(\2))", cur)
+    for _ in range(8):
+        out: list[str] = []
+        pos = 0
+        changed = False
+        while pos < len(cur):
+            m = _FRAC_CMD_RE.search(cur, pos)
+            if not m:
+                out.append(cur[pos:])
+                break
+            g1 = _extract_braced_group(cur, m.end())
+            if g1 is not None:
+                num, after_num = g1
+                g2 = _extract_braced_group(cur, after_num)
+                if g2 is not None:
+                    den, after_den = g2
+                    out.append(cur[pos : m.start()])
+                    out.append(f"(({num})/({den}))")
+                    pos = after_den
+                    changed = True
+                    continue
+            out.append(cur[pos : m.end()])
+            pos = m.end()
+        nxt = "".join(out)
+        if not changed or nxt == cur:
+            cur = nxt
+            break
+        cur = nxt
+
+    cur = _FRAC_SHORT_DIGIT_RE.sub(r"((\1)/(\2))", cur)
+    cur = _FRAC_SHORT_ALPHA_RE.sub(r"((\1)/(\2))", cur)
     return cur
+
+
+def _latex_sqrt_to_ascii(expr: str) -> str:
+    """Chuyển \\sqrt{...} (hỗ trợ ngoặc lồng nhau như \\sqrt{x^{2}+1}, \\sqrt{7+\\sqrt{4}}) thành sqrt(...)."""
+    cur = expr
+    for _ in range(8):
+        out: list[str] = []
+        pos = 0
+        changed = False
+        while pos < len(cur):
+            m = _SQRT_CMD_RE.search(cur, pos)
+            if not m:
+                out.append(cur[pos:])
+                break
+            g = _extract_braced_group(cur, m.end())
+            if g is not None:
+                inner, after_g = g
+                out.append(cur[pos : m.start()])
+                out.append(f"sqrt({inner})")
+                pos = after_g
+                changed = True
+                continue
+            out.append(cur[pos : m.end()])
+            pos = m.end()
+        nxt = "".join(out)
+        if not changed or nxt == cur:
+            cur = nxt
+            break
+        cur = nxt
+    return cur
+
+
+def _latex_pow_braces_to_parens(expr: str) -> str:
+    """Chuyển số mũ LaTeX `^{...}` (cân bằng ngoặc) sang `^(...)` để SymPy parse được `x^{2}`."""
+    cur = expr
+    for _ in range(8):
+        out: list[str] = []
+        pos = 0
+        changed = False
+        while pos < len(cur):
+            caret = cur.find("^", pos)
+            if caret == -1:
+                out.append(cur[pos:])
+                break
+            g = _extract_braced_group(cur, caret + 1)
+            if g is not None:
+                inner, after_g = g
+                out.append(cur[pos:caret])
+                out.append(f"^({inner})")
+                pos = after_g
+                changed = True
+                continue
+            out.append(cur[pos : caret + 1])
+            pos = caret + 1
+        nxt = "".join(out)
+        if not changed or nxt == cur:
+            cur = nxt
+            break
+        cur = nxt
+    return cur
+
+
+def _expand_latex_math_ops(expr: str) -> str:
+    """Chạy xen kẽ `_latex_frac_to_ascii` & `_latex_sqrt_to_ascii` (tối đa 4 vòng) rồi chuẩn hóa mũ `^{...}`."""
+    cur = expr
+    for _ in range(4):
+        nxt = _latex_sqrt_to_ascii(_latex_frac_to_ascii(cur))
+        if nxt == cur:
+            break
+        cur = nxt
+    return _latex_pow_braces_to_parens(cur)
 
 
 def _normalize_math_fragment(raw: str) -> str:
@@ -35,8 +163,7 @@ def _normalize_math_fragment(raw: str) -> str:
     s = s.replace("$", "")
     s = re.sub(r"\\text\{[^}]*\}", " ", s)
     s = re.sub(r"\\left|\\right|\\,|\\;|\\:|\\!", "", s)
-    s = _latex_frac_to_ascii(s)
-    s = re.sub(r"\\sqrt\{([^{}]+)\}", r"sqrt(\1)", s)
+    s = _expand_latex_math_ops(s)
     s = s.replace("\\cdot", "*").replace("\\times", "*").replace("×", "*")
     s = s.replace("\\div", "/").replace("÷", "/")
     s = s.replace("−", "-").replace("–", "-")
@@ -114,7 +241,7 @@ def _solve_univariate(eq: sp.Eq, sym: sp.Symbol) -> set[sp.Expr] | None:
         return None
 
 
-def _normalize_numeric_expr(raw: str) -> str:
+def _normalize_numeric_expr(raw: str, strip_vn_thousands: bool = False) -> str:
     """Chuẩn hóa biểu thức số học, tiền tệ, phần trăm (20%) và góc hình học (180° - 70°)."""
     s = (raw or "").strip()
     if not s:
@@ -128,36 +255,61 @@ def _normalize_numeric_expr(raw: str) -> str:
     s = s.replace("$", "")
     s = re.sub(r"\\text\{[^}]*\}", " ", s)
     s = re.sub(r"\\left|\\right|\\,|\\;|\\:|\\!", "", s)
-    s = _latex_frac_to_ascii(s)
-    s = re.sub(r"\\sqrt\{([^{}]+)\}", r"sqrt(\1)", s)
+    # Bỏ ký hiệu độ của góc trước khi chuẩn hóa số mũ (180^\circ -> 180, 70° -> 70)
+    s = re.sub(r"\^\{?\s*\\circ\s*\}?|\\circ|°", "", s)
+    s = _expand_latex_math_ops(s)
     s = s.replace("\\cdot", "*").replace("\\times", "*").replace("×", "*")
     s = s.replace("\\div", "/").replace("÷", "/")
     s = s.replace("−", "-").replace("–", "-")
-    # Bỏ ký hiệu độ của góc (180^\circ -> 180, 70° -> 70)
-    s = re.sub(r"\^\{?\s*\\circ\s*\}?|\\circ|°", "", s)
     # Bỏ đơn vị phổ biến tiếng Việt (đồng, đ, VND, cm, m...)
     s = re.sub(r"\((?:đồng|đ|vnd|cm|mm|dm|m|km|g|kg)\)", " ", s, flags=re.IGNORECASE)
     s = re.sub(r"\b(?:đồng|vnd|cm|mm|dm|km|kg)\b", " ", s, flags=re.IGNORECASE)
     s = re.sub(r"(?<=\d)\s*đ\b", "", s, flags=re.IGNORECASE)
-    # Chuyển dấu phân cách hàng nghìn VN: 250.000 -> 250000, 1.200.000 -> 1200000, 500 000 -> 500000
-    s = re.sub(r"(?<!\d)(\d{1,3}(?:\.\d{3})+)(?!\d)", lambda m: m.group(1).replace(".", ""), s)
+    # Luôn gom dấu phân cách hàng nghìn nhiều nhóm (1.250.000) và phân cách khoảng trắng (500 000)
+    s = re.sub(r"(?<!\d)(\d{1,3}(?:\.\d{3}){2,})(?!\d)", lambda m: m.group(1).replace(".", ""), s)
     s = re.sub(r"(?<!\d)(\d{1,3}(?:\s+\d{3})+)(?!\d)", lambda m: re.sub(r"\s+", "", m.group(1)), s)
+    # Chỉ bỏ dấu chấm hàng nghìn 1 nhóm (250.000 -> 250000) khi ở chế độ VN thousands
+    if strip_vn_thousands:
+        s = re.sub(r"(?<!\d)(\d{1,3}(?:\.\d{3})+)(?!\d)", lambda m: m.group(1).replace(".", ""), s)
     # Dấu chấm viết tay trước phần trăm hoặc sau ngoặc đóng: "(800000).20%" -> "(800000)*20%"
     s = re.sub(r"\)\s*\.\s*(?=\d|\()", ")*", s)
-    # Chuyển phần trăm 20% -> *(20/100) nếu dính sau số, hoặc (20/100) nếu đứng riêng
+    # Chuyển phần trăm 20% -> (20/100)
     s = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", s)
     s = s.strip(" .,;:")
     return s
 
 
+def _eval_numeric_pair(expr_a: str, expr_b: str) -> tuple[bool, float, float] | None:
+    if not expr_a or not expr_b:
+        return None
+    has_op = any(op in (expr_a + expr_b) for op in ("+", "-", "*", "/", "^", "sqrt"))
+    if not has_op and expr_a.strip() == expr_b.strip():
+        return None
+    try:
+        local_dict: dict[str, Any] = {"sqrt": sp.sqrt}
+        va = complex(sp.N(parse_expr(expr_a, local_dict=local_dict, transformations=_TRANSFORMS)))
+        vb = complex(sp.N(parse_expr(expr_b, local_dict=local_dict, transformations=_TRANSFORMS)))
+        if abs(va.imag) > 1e-6 or abs(vb.imag) > 1e-6:
+            return None
+        return (abs(va.real - vb.real) <= 1e-4, va.real, vb.real)
+    except Exception:
+        return None
+
+
+_VN_THOUSANDS_HINT_RE = re.compile(
+    r"\d{1,3}(?:\.\d{3}){2,}(?!\d)|\d{1,3}\.000(?!\d)|(?:đồng|vnd)\b|(?<=\d)\s*đ\b",
+    re.IGNORECASE,
+)
+
+
 def _check_arithmetic_line(text: str) -> list[tuple[str, bool, str]]:
     """
-    Kiểm chứng tính đúng/sai của các phép tính số học, tiền tệ, phần trăm và số đo góc
-    (ví dụ: `250.000 * 2 = 500.000 đ` hoặc `\\widehat{A_2} = 180° - 70° = 110°`).
+    Kiểm chứng tính đúng/sai của các phép tính số học, căn bậc hai, tiền tệ, phần trăm và số đo góc
+    (ví dụ: `1.125 * 8 = 9`, `\\sqrt{9} + \\sqrt{16} = 7`, `250.000 * 2 = 500.000 đ`, `180° - 70° = 110°`).
     Trả về list[(expr_desc, is_valid, issue_msg)].
     """
     results: list[tuple[str, bool, str]] = []
-    pure_num_re = re.compile(r"^[0-9\s\+\-\*/\^\(\)\.]+$")
+    pure_num_re = re.compile(r"^(?:sqrt|[0-9\s\+\-\*/\^\(\)\.])+$")
     chunks = re.split(r"\\Leftrightarrow|\\Rightarrow|<=>|=>|⇔|⇒", text or "")
 
     for chunk in chunks:
@@ -166,38 +318,49 @@ def _check_arithmetic_line(text: str) -> list[tuple[str, bool, str]]:
         if any(tok in chunk for tok in ("!=", "\\neq", "≠", "<=", ">=", "\\{", "\\}")) or re.search(r"s\s*=\s*\{", chunk, re.IGNORECASE):
             continue
         segs = chunk.split("=")
-        norm_segs: list[tuple[str, str]] = []
+        kept_segs: list[tuple[str, str, str]] = []
         for seg in segs:
-            ns = _normalize_numeric_expr(seg)
-            if ns and pure_num_re.match(ns) and re.search(r"\d", ns):
-                norm_segs.append((seg.strip(), ns))
+            ns_dec = _normalize_numeric_expr(seg, strip_vn_thousands=False)
+            ns_vn = _normalize_numeric_expr(seg, strip_vn_thousands=True)
+            dec_ok = bool(ns_dec and pure_num_re.match(ns_dec) and re.search(r"\d", ns_dec))
+            vn_ok = bool(ns_vn and pure_num_re.match(ns_vn) and re.search(r"\d", ns_vn))
+            if dec_ok or vn_ok:
+                kept_segs.append((seg.strip(), ns_dec if dec_ok else "", ns_vn if vn_ok else ""))
 
-        for i in range(len(norm_segs) - 1):
-            raw_a, expr_a = norm_segs[i]
-            raw_b, expr_b = norm_segs[i + 1]
-            # Chỉ kiểm tra nếu có ít nhất 1 phép toán hoặc cả 2 vế là số khác nhau
-            has_op = any(op in (expr_a + expr_b) for op in ("+", "-", "*", "/"))
-            if not has_op and expr_a.strip() == expr_b.strip():
+        for i in range(len(kept_segs) - 1):
+            raw_a, dec_a, vn_a = kept_segs[i]
+            raw_b, dec_b, vn_b = kept_segs[i + 1]
+            dec_res = _eval_numeric_pair(dec_a, dec_b)
+            vn_res = _eval_numeric_pair(vn_a, vn_b) if (vn_a != dec_a or vn_b != dec_b) else dec_res
+            if dec_res is None and vn_res is None:
                 continue
-            try:
-                va = complex(sp.N(parse_expr(expr_a, transformations=_TRANSFORMS)))
-                vb = complex(sp.N(parse_expr(expr_b, transformations=_TRANSFORMS)))
-                if abs(va.imag) > 1e-6 or abs(vb.imag) > 1e-6:
-                    continue
-                if abs(va.real - vb.real) <= 1e-4:
+
+            looks_vn = bool(_VN_THOUSANDS_HINT_RE.search(f"{raw_a} {raw_b}"))
+            chosen_err: tuple[float, float] | None = None
+            if looks_vn:
+                if (vn_res and vn_res[0]) or (dec_res and dec_res[0]):
                     results.append((f"{raw_a} = {raw_b}", True, ""))
-                else:
-                    exp_fmt = int(round(va.real)) if abs(va.real - round(va.real)) < 1e-6 else round(va.real, 4)
-                    got_fmt = int(round(vb.real)) if abs(vb.real - round(vb.real)) < 1e-6 else round(vb.real, 4)
-                    results.append(
-                        (
-                            f"{raw_a} = {raw_b}",
-                            False,
-                            f"Tính toán sai ('{raw_a} = {raw_b}'): giá trị đúng là {exp_fmt}, nhưng bài viết ra {got_fmt}.",
-                        )
+                    continue
+                chosen = vn_res or dec_res
+                chosen_err = (chosen[1], chosen[2]) if chosen else None
+            else:
+                if (dec_res and dec_res[0]) or (vn_res and vn_res[0]):
+                    results.append((f"{raw_a} = {raw_b}", True, ""))
+                    continue
+                chosen = dec_res or vn_res
+                chosen_err = (chosen[1], chosen[2]) if chosen else None
+
+            if chosen_err is not None:
+                va_r, vb_r = chosen_err
+                exp_fmt = int(round(va_r)) if abs(va_r - round(va_r)) < 1e-6 else round(va_r, 4)
+                got_fmt = int(round(vb_r)) if abs(vb_r - round(vb_r)) < 1e-6 else round(vb_r, 4)
+                results.append(
+                    (
+                        f"{raw_a} = {raw_b}",
+                        False,
+                        f"Tính toán sai ('{raw_a} = {raw_b}'): giá trị đúng là {exp_fmt}, nhưng bài viết ra {got_fmt}.",
                     )
-            except Exception:
-                continue
+                )
 
     return results
 
@@ -205,8 +368,8 @@ def _check_arithmetic_line(text: str) -> list[tuple[str, bool, str]]:
 def verify_question_math(question: ExtractedQuestion) -> MathVerificationSummary:
     """
     Kiểm chứng toán học tất định bằng SymPy cho toàn bộ các dòng lời giải:
-    - Đại số (phương trình 1 ẩn tương đương qua từng dòng)
-    - Số học, tiền tệ, phần trăm (hàng nghìn `250.000`, `20%`)
+    - Đại số (phương trình 1 ẩn tương đương qua từng dòng; cảnh báo mất nghiệm nếu không phân nhánh TH)
+    - Số học, căn bậc hai, tiền tệ, phần trăm (số thập phân `1.125`, hàng nghìn `250.000`, `20%`)
     - Góc hình học (`180° - 70° = 110°`)
     (tự động bỏ qua các dòng học sinh đã gạch bỏ `is_strikethrough` / `SCRATCH`).
     """
@@ -215,18 +378,27 @@ def verify_question_math(question: ExtractedQuestion) -> MathVerificationSummary
         if not line.is_strikethrough and line.line_type != LineType.SCRATCH
     ]
 
-    steps: list[tuple[int, str, sp.Eq, set[sp.Symbol]]] = []
+    steps: list[tuple[int, str, sp.Eq, set[sp.Symbol], bool, bool]] = []
     arith_checks: list[tuple[int, str, bool, str]] = []
+    pending_branch_reset = False
     for line in active_lines:
         candidate = line.latex or line.raw_latex or line.raw_text
         if not candidate:
             continue
         ln_no = line.line_no or (line.line_index + 1)
+        line_meta_text = f"{line.raw_text or ''} {line.latex or ''} {line.raw_latex or ''}"
+        line_has_branch = bool(_CASE_BRANCH_RE.search(line_meta_text))
         eq_hits = _extract_equations_from_line(candidate)
         if eq_hits:
-            for raw_chunk, eq, syms in eq_hits:
-                steps.append((ln_no, raw_chunk, eq, syms))
+            for chunk_idx, (raw_chunk, eq, syms) in enumerate(eq_hits):
+                reset_branch = (
+                    (chunk_idx == 0 and (line_has_branch or pending_branch_reset))
+                    or bool(_CASE_BRANCH_RE.search(raw_chunk))
+                )
+                steps.append((ln_no, raw_chunk, eq, syms, reset_branch, line_has_branch))
+            pending_branch_reset = False
         else:
+            pending_branch_reset = line_has_branch
             for desc, ok, msg in _check_arithmetic_line(candidate):
                 arith_checks.append((ln_no, desc, ok, msg))
 
@@ -244,8 +416,9 @@ def verify_question_math(question: ExtractedQuestion) -> MathVerificationSummary
     prev_sols: set[sp.Expr] | None = None
     prev_sym: sp.Symbol | None = None
     prev_line_no: int | None = None
+    prev_had_branch = False
 
-    for line_no, raw_chunk, eq, syms in steps:
+    for line_no, raw_chunk, eq, syms, reset_branch, line_has_branch in steps:
         if len(syms) != 1:
             continue
         sym = next(iter(syms))
@@ -253,11 +426,16 @@ def verify_question_math(question: ExtractedQuestion) -> MathVerificationSummary
         if sols is None:
             continue
 
+        if reset_branch:
+            prev_sols = None
+            prev_sym = None
+            prev_line_no = None
+
         if eq.lhs == sym and not eq.rhs.free_symbols:
             detected_roots.append(f"{sym} = {sp.simplify(eq.rhs)}")
 
         if prev_sols is not None and prev_sym == sym:
-            if sols == prev_sols or (sols and sols.issubset(prev_sols)):
+            if sols == prev_sols or (prev_had_branch and sols and sols.issubset(prev_sols)):
                 valid_transitions += 1
             else:
                 invalid_transitions += 1
@@ -270,6 +448,7 @@ def verify_question_math(question: ExtractedQuestion) -> MathVerificationSummary
         prev_sols = sols
         prev_sym = sym
         prev_line_no = line_no
+        prev_had_branch = line_has_branch
 
     for line_no, desc, ok, msg in arith_checks:
         if ok:

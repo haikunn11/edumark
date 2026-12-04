@@ -13,7 +13,6 @@ backend/data/
 brain4agent/
 certs/
 dist/*
-!dist/EduMarkAI.apk
 !dist/.gitkeep
 docs/
 mobile-app/

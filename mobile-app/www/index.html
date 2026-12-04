@@ -192,12 +192,12 @@
           <p class="sub">Chụp &amp; Chấm bài tự luận viết tay</p>
         </div>
       </div>
-      <span class="ver-pill">v0.9.0</span>
+      <span class="ver-pill">v1.2.0</span>
     </div>
 
     <div id="view-connecting" class="spinner-box">
       <div class="spinner"></div>
-      <div style="font-size:14px;font-weight:700;" id="conn-title">Đang kiểm tra kết nối &amp; quyền thiết bị...</div>
+      <div style="font-size:14px;font-weight:700;" id="conn-title">Đang kết nối Server (lần đầu có thể mất 30–60 giây)...</div>
       <div style="font-size:12px;color:#475569;word-break:break-all;" id="conn-url"></div>
       <button type="button" class="chip-btn" style="margin-top:6px;flex:none;padding:8px 14px;" onclick="showSettings('', '')">Đổi Server / Nhập Mã truy cập</button>
     </div>
@@ -207,11 +207,11 @@
 
       <div class="field-group" style="margin-top:12px;">
         <label for="server-url-input">Địa chỉ Server EduMark AI (HTTPS hoặc LAN)</label>
-        <input id="server-url-input" type="url" placeholder="https://edumark-ai-843912880185.asia-southeast1.run.app" autocomplete="off" />
+        <input id="server-url-input" type="url" placeholder="https://edumark-ai.onrender.com" autocomplete="off" />
 
         <div class="quick-row">
-          <button type="button" class="chip-btn" onclick="fillPreset('https://edumark-ai-843912880185.asia-southeast1.run.app')">Google Cloud Run 24/7</button>
-          <button type="button" class="chip-btn" onclick="fillPreset('https://y.tail03c7eb.ts.net')">Tailscale PC (cục bộ)</button>
+          <button type="button" class="chip-btn" onclick="fillPreset('https://edumark-ai.onrender.com')">Render HTTPS (mẫu)</button>
+          <button type="button" class="chip-btn" onclick="fillPreset('http://192.168.1.x:8008')">Mạng LAN nội bộ</button>
         </div>
       </div>
 
@@ -227,13 +227,13 @@
       </div>
 
       <div class="hint">
-        <strong>Mẹo kết nối:</strong> Mặc định App kết nối thẳng lên <strong>Google Cloud Run 24/7</strong>. Nếu Server bật giới hạn thiết bị hoặc cấp quyền giáo viên, hãy điền <strong>Mã truy cập</strong> vào ô trên.
+        <strong>Mẹo kết nối:</strong> Nhập địa chỉ Server EduMark AI của nhà trường (HTTPS Render/Cloud hoặc mạng LAN nội bộ, VD: <code>http://192.168.1.10:8008</code>). Lần kết nối đầu trên máy chủ Cloud có thể mất 30–60 giây để khởi động. Nếu Server bật giới hạn thiết bị hoặc cấp quyền giáo viên, hãy điền <strong>Mã truy cập</strong> vào ô trên.
       </div>
     </div>
   </div>
 
   <script>
-    const DEFAULT_SERVER_URL = 'https://edumark-ai-843912880185.asia-southeast1.run.app';
+    const DEFAULT_SERVER_URL = '';
     const STORAGE_KEY = 'edumark_server_url';
     const DEVICE_ID_KEY = 'edumark_device_id';
     const ACCESS_KEY_STORAGE = 'edumark_access_key';
@@ -314,7 +314,9 @@
     }
 
     function fillPreset(url) {
-      document.getElementById('server-url-input').value = url;
+      const inp = document.getElementById('server-url-input');
+      inp.value = url;
+      try { inp.focus(); } catch (e) {}
     }
 
     function showSettings(errText, errorCode) {
@@ -343,6 +345,9 @@
       } else {
         msg.className = 'msg';
         msg.textContent = '';
+        if (!urlInp.value) {
+          setTimeout(() => { try { urlInp.focus(); } catch (e) {} }, 60);
+        }
       }
     }
 
@@ -362,7 +367,7 @@
       const did = getOrCreateDeviceId();
       const akey = normalizeAccessKey(accessKeyValue);
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 15000);
+      const t = setTimeout(() => ctrl.abort(), 65000);
 
       const headers = {
         'X-Device-Id': did,
@@ -433,8 +438,19 @@
       const url = normalizeUrl(document.getElementById('server-url-input').value);
       const akey = saveAccessKey(document.getElementById('access-key-input').value);
 
+      if (!url) {
+        showSettings('Vui lòng nhập địa chỉ Server EduMark AI (VD: https://edumark-ai.onrender.com hoặc http://192.168.1.10:8008).', '');
+        try { document.getElementById('server-url-input').focus(); } catch (e) {}
+        return;
+      }
+      if (/192\.168\.1\.x/i.test(url)) {
+        showSettings('Vui lòng thay chữ "x" bằng địa chỉ IP thật của máy chủ trong mạng LAN (VD: http://192.168.1.10:8008).', '');
+        try { document.getElementById('server-url-input').focus(); } catch (e) {}
+        return;
+      }
+
       btn.disabled = true;
-      btn.textContent = 'Đang kiểm tra kết nối & quyền truy cập...';
+      btn.textContent = 'Đang kết nối Server (lần đầu có thể mất 30–60 giây)...';
       msg.className = 'msg';
       try {
         const check = await checkServerAccess(url, akey);
@@ -452,7 +468,7 @@
         msg.textContent = 'Xác thực thành công! Đang mở EduMark AI...';
         openApp(url, akey);
       } catch (err) {
-        showSettings('Không kết nối được tới ' + url + '. Hãy kiểm tra server đang bật hoặc thử đổi địa chỉ Cloud/LAN.', '');
+        showSettings('Không kết nối được tới ' + url + '. Hãy kiểm tra server đang bật hoặc thử lại sau vài giây nếu Server đang khởi động.', '');
       } finally {
         btn.disabled = false;
         btn.textContent = 'Kiểm tra & Mở App';
@@ -471,6 +487,11 @@
       }
 
       const target = savedUrl();
+      if (!target) {
+        showSettings('', '');
+        return;
+      }
+
       const akey = savedAccessKey();
       document.getElementById('conn-url').textContent = target;
       try {

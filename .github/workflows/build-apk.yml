@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       default_server_url:
-        description: 'Default EduMark AI Server URL'
+        description: 'Default EduMark AI Server URL (leave empty to prompt on first launch)'
         required: false
-        default: 'https://edumark-ai-843912880185.asia-southeast1.run.app'
+        default: ''
   push:
     paths:
       - 'mobile-app/**'
@@ -54,7 +54,7 @@ jobs:
               raise ValueError(f"Invalid default_server_url: {url!r}")
           p = "mobile-app/www/index.html"
           s = open(p, encoding="utf-8").read()
-          old = "const DEFAULT_SERVER_URL = 'https://edumark-ai-843912880185.asia-southeast1.run.app';"
+          old = "const DEFAULT_SERVER_URL = '';"
           new = f"const DEFAULT_SERVER_URL = {json.dumps(url)};"
           if old not in s:
               raise RuntimeError("Target DEFAULT_SERVER_URL assignment not found")
@@ -90,6 +90,12 @@ jobs:
           name: EduMarkAI-apk
           path: dist/EduMarkAI.apk
           retention-days: 30
+
+      - name: Clean up stale Expo APK asset from latest-apk release
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release delete-asset latest-apk EduMarkAI-Standalone.apk -y || true
 
       - name: Publish Latest APK Release
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'

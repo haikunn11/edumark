@@ -210,7 +210,7 @@ def _active_lines_of(question: ExtractedQuestion):
     return [l for l in question.lines if not l.is_strikethrough and l.line_type != LineType.SCRATCH]
 
 
-from backend.app.services.agent1_ocr import _repair_json_backslashes
+from backend.app.services.agent1_ocr import _extract_balanced_json, _repair_json_backslashes, _safe_json_loads
 
 
 def _extract_json_dict(text: str) -> dict | list:
@@ -219,15 +219,18 @@ def _extract_json_dict(text: str) -> dict | list:
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\s*```$", "", cleaned).strip()
     try:
-        return json.loads(cleaned, strict=False)
+        return _safe_json_loads(cleaned)
     except json.JSONDecodeError:
+        candidate = _extract_balanced_json(cleaned)
+        if candidate:
+            return _safe_json_loads(candidate)
         repaired = _repair_json_backslashes(cleaned)
         try:
             return json.loads(repaired, strict=False)
         except json.JSONDecodeError:
-            m = re.search(r"(\{.*\}|\[.*\])", repaired, re.DOTALL)
-            if m:
-                return json.loads(m.group(0), strict=False)
+            candidate = _extract_balanced_json(repaired)
+            if candidate:
+                return _safe_json_loads(candidate)
             raise ValueError("Không tìm thấy cấu trúc JSON hợp lệ từ phản hồi chấm bài.")
 
 
@@ -267,7 +270,18 @@ def fit_result_to_max(res: QuestionGradingResult, new_max: float | None = None) 
     target = float(new_max if new_max is not None else old_total)
     evals = _unique_evals(res)
 
+    raw_suggested = max(0.0, float(res.suggested_score or res.earned_points or 0.0))
+
     if evals and target > 0:
+        # Suy luận max_points cho tiêu chí nếu LLM bỏ trống trường max_score/max_points
+        inferred_share = round(target / len(evals), 2)
+        for e in evals:
+            cur_max = float(e.max_points or e.max_score or 0.0)
+            cur_earned = float(e.earned_points or e.score or 0.0)
+            if cur_max <= 0.0:
+                m_inf = round(max(cur_earned, inferred_share), 2)
+                e.max_score = e.max_points = m_inf
+
         crit_max = sum(float(e.max_points or e.max_score or 0.0) for e in evals)
         scale_from = crit_max if crit_max > 0 else old_total
         if scale_from > target + _SCORE_EPS:
@@ -277,9 +291,31 @@ def fit_result_to_max(res: QuestionGradingResult, new_max: float | None = None) 
                 s = round(min(m, float(e.earned_points or e.score or 0.0) * k), 2)
                 e.max_score = e.max_points = m
                 e.score = e.earned_points = s
+
         earned = sum(float(e.earned_points or e.score or 0.0) for e in evals)
+        # Bảo toàn suggested_score khi LLM lược bỏ hoàn toàn score/earned_points của các tiêu chí không failed
+        if earned <= 0.0 and raw_suggested > 0.0:
+            eligible = [e for e in evals if str(e.status).lower() != "failed"]
+            if eligible:
+                scaled_suggested = raw_suggested
+                if old_total > target + _SCORE_EPS:
+                    scaled_suggested *= target / old_total
+                eff_max_sum = sum(float(e.max_points or e.max_score or 0.0) for e in eligible)
+                max_cap = min(target, eff_max_sum) if eff_max_sum > 0 else target
+                distribute_total = min(max_cap, round(scaled_suggested, 2))
+                remaining = distribute_total
+                for idx, e in enumerate(eligible):
+                    m_c = float(e.max_points or e.max_score or 0.0)
+                    if idx == len(eligible) - 1:
+                        s_c = round(max(0.0, min(m_c, remaining)), 2)
+                    else:
+                        ratio = (m_c / eff_max_sum) if eff_max_sum > 0 else (1.0 / len(eligible))
+                        s_c = round(max(0.0, min(m_c, distribute_total * ratio)), 2)
+                        remaining = round(remaining - s_c, 2)
+                    e.score = e.earned_points = s_c
+                earned = sum(float(e.earned_points or e.score or 0.0) for e in evals)
     else:
-        earned = float(res.suggested_score or res.earned_points or 0.0)
+        earned = raw_suggested
         if target > 0 and old_total > target + _SCORE_EPS:
             earned *= target / old_total
 
@@ -829,8 +865,25 @@ TRẢ VỀ JSON HỢP LỆ:
 
         evals: list[CriterionEvaluation] = []
         for idx, c_data in enumerate(data.get("criteria_evaluations", [])):
-            max_c = max(0.0, _safe_float(c_data.get("max_score", c_data.get("score")), 5.0))
-            earned_c = max(0.0, min(max_c, _safe_float(c_data.get("score"), 0.0)))
+            raw_score_val = (
+                c_data.get("score")
+                if c_data.get("score") is not None
+                else (
+                    c_data.get("earned_points")
+                    if c_data.get("earned_points") is not None
+                    else c_data.get("points_earned")
+                )
+            )
+            raw_max_val = (
+                c_data.get("max_score")
+                if c_data.get("max_score") is not None
+                else c_data.get("max_points")
+            )
+            if raw_max_val is not None and raw_max_val != "":
+                max_c = max(0.0, _safe_float(raw_max_val, 0.0))
+            else:
+                max_c = max(0.0, _safe_float(raw_score_val, 0.0))
+            earned_c = max(0.0, min(max_c, _safe_float(raw_score_val, 0.0)))
             evals.append(
                 CriterionEvaluation(
                     criterion_id=str(c_data.get("criterion_id", f"C{idx + 1}")),
@@ -919,10 +972,11 @@ TRẢ VỀ JSON HỢP LỆ:
         candidate_models: list[str] = []
         for m in (
             self.model_name,
+            "gemini-3-flash-preview",
             "gemini-3.1-flash-lite",
             "gemini-3.1-flash-lite-preview",
             "gemini-flash-lite-latest",
-            "gemini-3-flash-preview",
+            "gemini-2.5-flash",
         ):
             if m and m not in candidate_models:
                 candidate_models.append(m)
@@ -975,7 +1029,7 @@ TRẢ VỀ JSON HỢP LỆ:
             except Exception as e:
                 last_exc = e
                 err_s = str(e)
-                if any(code in err_s for code in ("401", "403", "API_KEY_INVALID")):
+                if any(code in err_s for code in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
                     raise
                 print(f"[Agent 2 Fallback] Model {model_id} lỗi ({err_s[:100]}), thử model kế tiếp...")
                 continue
@@ -1056,13 +1110,48 @@ TRẢ VỀ JSON HỢP LỆ:
             if isinstance(first_q, dict):
                 data = {**data, **first_q}
 
+        rubric_criteria = list(rubric.criteria or [])
+        rubric_crit_by_id = {
+            str(rc.criterion_id).strip().lower(): rc
+            for rc in rubric_criteria
+            if str(rc.criterion_id or "").strip()
+        }
         evals: list[CriterionEvaluation] = []
-        for c_data in data.get("criteria_evaluations", []):
-            max_c = max(0.0, _safe_float(c_data.get("max_score"), 0.5))
-            earned_c = max(0.0, min(max_c, _safe_float(c_data.get("score"), 0.0)))
+        for idx, c_data in enumerate(data.get("criteria_evaluations", [])):
+            if not isinstance(c_data, dict):
+                continue
+            raw_score_val = (
+                c_data.get("score")
+                if c_data.get("score") is not None
+                else (
+                    c_data.get("earned_points")
+                    if c_data.get("earned_points") is not None
+                    else c_data.get("points_earned")
+                )
+            )
+            raw_max_val = (
+                c_data.get("max_score")
+                if c_data.get("max_score") is not None
+                else c_data.get("max_points")
+            )
+            cid_raw = str(c_data.get("criterion_id", "")).strip()
+            matched_rc = rubric_crit_by_id.get(cid_raw.lower()) if cid_raw else None
+            if matched_rc is None and idx < len(rubric_criteria):
+                matched_rc = rubric_criteria[idx]
+            if matched_rc is not None:
+                rc_max = float(matched_rc.max_points or matched_rc.max_score or 0.0)
+                default_max = rc_max if rc_max > 0.0 else max(0.0, _safe_float(raw_score_val, 0.5))
+            else:
+                default_max = max(0.5, _safe_float(raw_score_val, 0.5))
+            if raw_max_val is not None and raw_max_val != "":
+                max_c = max(0.0, _safe_float(raw_max_val, default_max))
+            else:
+                max_c = max(0.0, default_max)
+            earned_c = max(0.0, min(max_c, _safe_float(raw_score_val, 0.0)))
             evals.append(
                 CriterionEvaluation(
-                    criterion_id=str(c_data.get("criterion_id", "")),
+                    criterion_id=cid_raw or (matched_rc.criterion_id if matched_rc else f"C{idx + 1}"),
+                    name=str(c_data.get("name") or (matched_rc.name if matched_rc else "")),
                     score=earned_c,
                     earned_points=earned_c,
                     max_score=max_c,
@@ -1244,9 +1333,45 @@ TRẢ VỀ JSON HỢP LỆ:
                     fb = "Chưa kết luận đúng tập nghiệm."
 
             else:
-                score, status, err = max_pt, "passed", "none"
-                fb = f"Đạt yêu cầu: {crit.name or crit.description}"
-                matched_criteria_count += 1
+                has_refusal_only = bool(
+                    re.search(r"(?:không biết làm|chưa làm|bỏ trống|em chịu|em không làm được)", full_text_lower)
+                ) and not any(l.line_type == LineType.EQUATION for l in active_lines)
+                has_math_expr = any(
+                    (
+                        l.line_type in (LineType.EQUATION, LineType.CONDITION, LineType.CONCLUSION)
+                        and bool(
+                            re.search(
+                                r"[=<>+\-*/^°⊥]|//|\\(?:frac|sqrt|angle|widehat|triangle|Rightarrow|Leftrightarrow|neq|le|ge)",
+                                f"{l.raw_text} {l.latex}",
+                            )
+                        )
+                    )
+                    for l in active_lines
+                )
+                has_custom_kw = bool(custom_regex and re.search(custom_regex, full_text_lower))
+                substantive_len = len(re.sub(r"\s+", "", full_text)) >= 12
+                has_substantive_steps = (
+                    bool(active_lines)
+                    and not has_refusal_only
+                    and (has_custom_kw or has_math_expr or (substantive_len and len(active_lines) >= 2))
+                )
+                if has_substantive_steps:
+                    if mv.invalid_transitions > 0:
+                        score = round(max_pt * PARTIAL_CREDIT_DEFAULTS["method_correct_calc_wrong"], 2)
+                        status, err = "partial", "calculation"
+                        fb = f"Có trình bày bước làm cho '{crit.name or crit.description}' nhưng SymPy phát hiện lỗi tính toán."
+                        has_ambiguity = True
+                    else:
+                        score, status, err = max_pt, "passed", "none"
+                        fb = f"Đạt yêu cầu: {crit.name or crit.description}"
+                        matched_criteria_count += 1
+                else:
+                    score, status, err = 0.0, "failed", "missing_step"
+                    fb = f"Chưa có bước toán học/lời giải cụ thể cho tiêu chí '{crit.name or crit.description}' (cần giáo viên duyệt)."
+                    has_ambiguity = True
+                    msg_custom = "Có tiêu chí tùy chỉnh chưa đủ dữ kiện để chấm tự động."
+                    if msg_custom not in review_reasons:
+                        review_reasons.append(msg_custom)
 
             criteria_evals.append(
                 CriterionEvaluation(
