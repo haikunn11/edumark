@@ -197,7 +197,7 @@ describe("EduMark AI Serverless Edge Gateway (v1.0.0)", () => {
     assert.equal(health1.status, 200);
     const h1 = health1.json as Record<string, unknown>;
     assert.equal(h1.status, "ok");
-    assert.equal(h1.version, "1.0.0");
+    assert.equal(h1.version, "1.1.0");
     assert.equal(h1.ai_configured, false);
 
     // Verify seeded settings & access keys

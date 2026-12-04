@@ -2,6 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
+import * as zlib from 'node:zlib';
 import * as XLSX from 'xlsx';
 
 import type {
@@ -16,6 +17,7 @@ import type * as DeviceIdentityModule from '../src/core/deviceIdentity';
 import type * as LocalDbModule from '../src/core/localDb';
 import type * as ImagePrepModule from '../src/services/imagePrep';
 import type * as GatewayClientModule from '../src/services/gatewayClient';
+import type * as UserGuideDataModule from '../src/services/userGuideData';
 
 interface ModuleResolveContext {
   parentURL?: string;
@@ -86,6 +88,9 @@ const localDbPromise = import('../src/core/localDb') as Promise<typeof LocalDbMo
 const imagePrepPromise = import('../src/services/imagePrep') as Promise<typeof ImagePrepModule>;
 const gatewayClientPromise = import('../src/services/gatewayClient') as Promise<
   typeof GatewayClientModule
+>;
+const userGuideDataPromise = import('../src/services/userGuideData') as Promise<
+  typeof UserGuideDataModule
 >;
 
 function getXlsx() {
@@ -1013,5 +1018,182 @@ describe('WP2 — EduMark AI Expo Core Suite', () => {
       await identity.saveGatewayUrl('');
       await identity.saveAdminToken('');
     }
+  });
+
+  it('16. config v1.1.0 & deviceIdentity: lưu/đọc bền vững cờ Onboarding và ẩn mẹo chụp ảnh', async () => {
+    const config = await configPromise;
+    const identity = await deviceIdentityPromise;
+
+    assert.equal(config.APP_VERSION, '1.1.0');
+
+    assert.equal(await identity.getSavedOnboardingCompleted(), false);
+    await identity.saveOnboardingCompleted(true);
+    assert.equal(await identity.getSavedOnboardingCompleted(), true);
+    await identity.saveOnboardingCompleted(false);
+    assert.equal(await identity.getSavedOnboardingCompleted(), false);
+
+    assert.equal(await identity.getSavedCaptureTipsHidden(), false);
+    await identity.saveCaptureTipsHidden(true);
+    assert.equal(await identity.getSavedCaptureTipsHidden(), true);
+    await identity.saveCaptureTipsHidden(false);
+    assert.equal(await identity.getSavedCaptureTipsHidden(), false);
+  });
+
+  it('17. userGuideData: lộ trình 5 bước phủ đủ 5 tab và tìm kiếm Cẩm nang tiếng Việt không dấu', async () => {
+    const guide = await userGuideDataPromise;
+
+    assert.equal(guide.GUIDE_TOUR_STEPS.length, 5);
+    assert.deepEqual(
+      guide.GUIDE_TOUR_STEPS.map((s) => s.stepNumber),
+      [1, 2, 3, 4, 5]
+    );
+    const coveredTabs = new Set(guide.GUIDE_TOUR_STEPS.map((s) => s.targetTab));
+    assert.deepEqual(coveredTabs, new Set(['share', 'capture', 'review', 'crud', 'admin']));
+
+    assert.ok(guide.GUIDE_FAQ_ITEMS.length >= 10);
+    const coveredCategories = new Set(guide.GUIDE_FAQ_ITEMS.map((item) => item.category));
+    assert.deepEqual(
+      coveredCategories,
+      new Set(['start', 'capture', 'review', 'crud_excel', 'security_share'])
+    );
+
+    const gachXoaHits = guide.filterGuideFaqItems('gach xoa');
+    assert.ok(gachXoaHits.length >= 1);
+    assert.ok(gachXoaHits.some((i) => i.id === 'faq_strikethrough_error_propagation'));
+
+    const excelHits = guide.filterGuideFaqItems('xuat excel');
+    assert.ok(excelHits.length >= 1);
+    assert.ok(excelHits.some((i) => i.id === 'faq_export_excel_zalo'));
+
+    const blockerHits = guide.filterGuideFaqItems('auto blocker');
+    assert.ok(blockerHits.length >= 1);
+    assert.ok(blockerHits.some((i) => i.id === 'faq_samsung_autoblocker_iphone_expogo'));
+
+    const e009Hits = guide.filterGuideFaqItems('e009');
+    assert.ok(e009Hits.length >= 1);
+    assert.ok(e009Hits.some((i) => i.id === 'faq_error_codes_e007_e010'));
+
+    const maKeyHits = guide.filterGuideFaqItems('ma key');
+    assert.ok(maKeyHits.length >= 1);
+
+    assert.equal(guide.filterGuideFaqItems('tu_khoa_khong_ton_tai_9999').length, 0);
+  });
+
+  it('18. buildQuickStartChecklist: tính đúng tiến độ tân thủ 0% -> 50% -> 100%', async () => {
+    const { buildQuickStartChecklist } = await userGuideDataPromise;
+
+    const zero = buildQuickStartChecklist({
+      connectionConfigured: false,
+      totalExams: 2,
+      totalSubmissions: 0,
+      approvedSubmissions: 0,
+    });
+    assert.equal(zero.totalCount, 4);
+    assert.equal(zero.completedCount, 0);
+    assert.equal(zero.percent, 0);
+
+    const half = buildQuickStartChecklist({
+      connectionConfigured: true,
+      totalExams: 2,
+      totalSubmissions: 1,
+      approvedSubmissions: 0,
+    });
+    assert.equal(half.totalCount, 4);
+    assert.equal(half.completedCount, 2);
+    assert.equal(half.percent, 50);
+
+    const full = buildQuickStartChecklist({
+      connectionConfigured: true,
+      totalExams: 3,
+      totalSubmissions: 1,
+      approvedSubmissions: 1,
+    });
+    assert.equal(full.totalCount, 4);
+    assert.equal(full.completedCount, 4);
+    assert.equal(full.percent, 100);
+  });
+
+  it('19. buildSampleGuidedSubmission: bài mẫu 8.5/10đ khớp toán học, bỏ dòng gạch xóa và upsert idempotent', async () => {
+    const guide = await userGuideDataPromise;
+    const localDb = await localDbPromise;
+
+    const sample1 = guide.buildSampleGuidedSubmission('2026-12-04T08:00:00.000Z');
+    assert.equal(sample1.submission_id, guide.SAMPLE_GUIDE_SUBMISSION_ID);
+    assert.equal(sample1.submission_id, 'sub_sample_guide_toan9');
+    assert.equal(sample1.created_at, '2026-12-04T08:00:00.000Z');
+    assert.equal(sample1.page_uris.length, 1);
+    assert.ok(sample1.page_uris[0].startsWith('data:image/png;base64,'));
+    const pngBase64 = sample1.page_uris[0].slice('data:image/png;base64,'.length);
+    const pngBuf = Buffer.from(pngBase64, 'base64');
+    assert.deepEqual([...pngBuf.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+    let pngOffset = 8;
+    let idatPayload = Buffer.alloc(0);
+    while (pngOffset < pngBuf.length) {
+      const chunkLen = pngBuf.readUInt32BE(pngOffset);
+      const chunkType = pngBuf.subarray(pngOffset + 4, pngOffset + 8).toString('ascii');
+      const chunkCrc = pngBuf.readUInt32BE(pngOffset + 8 + chunkLen);
+      const computedCrc = zlib.crc32(pngBuf.subarray(pngOffset + 4, pngOffset + 8 + chunkLen)) >>> 0;
+      assert.equal(computedCrc, chunkCrc);
+      if (chunkType === 'IDAT') {
+        idatPayload = Buffer.concat([
+          idatPayload,
+          pngBuf.subarray(pngOffset + 8, pngOffset + 8 + chunkLen),
+        ]);
+      }
+      pngOffset += 12 + chunkLen;
+    }
+    assert.ok(zlib.inflateSync(idatPayload).length > 1000);
+    assert.equal(sample1.ai_total_score, 8.5);
+    assert.equal(sample1.final_score, 8.5);
+    assert.equal(sample1.total_points, 10);
+    assert.equal(sample1.needs_teacher_review, true);
+
+    const q2 = sample1.extracted_questions.find((q) => q.question_id === 'Câu 2');
+    assert.ok(q2);
+    assert.ok(
+      q2.lines.some(
+        (l) =>
+          l.is_strikethrough === true &&
+          l.line_type === 'scratch' &&
+          l.raw_text === 'x + x + 2 = 4'
+      )
+    );
+
+    const r3 = sample1.question_results.find((r) => r.question_id === 'Câu 3');
+    assert.ok(r3);
+    assert.equal(r3.suggested_score, 1.5);
+    assert.equal(r3.max_score, 3);
+    assert.equal(r3.confidence_badge, 'yellow');
+    assert.equal(r3.needs_review, true);
+
+    assert.equal(sample1.math_verification.invalid_transitions, 1);
+    assert.ok(sample1.math_verification.valid_transitions >= 7);
+
+    await localDb.initLocalDb();
+    await localDb.deleteLocalSubmission(guide.SAMPLE_GUIDE_SUBMISSION_ID);
+
+    const listBefore = await localDb.listLocalSubmissions();
+    assert.equal(
+      listBefore.filter((s) => s.submission_id === guide.SAMPLE_GUIDE_SUBMISSION_ID).length,
+      0
+    );
+
+    await localDb.saveLocalSubmission(sample1);
+    const sample2 = {
+      ...guide.buildSampleGuidedSubmission('2026-12-04T09:15:00.000Z'),
+      teacher_note: 'Đã nạp lại bài mẫu lần 2 (idempotent)',
+    };
+    await localDb.saveLocalSubmission(sample2);
+
+    const listAfterTwice = await localDb.listLocalSubmissions();
+    assert.equal(listAfterTwice.length, listBefore.length + 1);
+    const matchingAfterTwice = listAfterTwice.filter(
+      (s) => s.submission_id === guide.SAMPLE_GUIDE_SUBMISSION_ID
+    );
+    assert.equal(matchingAfterTwice.length, 1);
+    assert.equal(matchingAfterTwice[0].teacher_note, 'Đã nạp lại bài mẫu lần 2 (idempotent)');
+    assert.ok(matchingAfterTwice[0].page_uris[0].startsWith('data:image/png;base64,'));
+
+    await localDb.deleteLocalSubmission(guide.SAMPLE_GUIDE_SUBMISSION_ID);
   });
 });

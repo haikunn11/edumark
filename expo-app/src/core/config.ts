@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 export const DEFAULT_GATEWAY_URL = '';
 export const DEFAULT_APK_DOWNLOAD_URL =
   'https://github.com/haikunn11/edumark/releases/download/latest-apk/EduMarkAI-Standalone.apk';

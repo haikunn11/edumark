@@ -15,6 +15,10 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  getSavedCaptureTipsHidden,
+  saveCaptureTipsHidden,
+} from '../core/deviceIdentity';
+import {
   getLocalExam,
   listLocalExams,
 } from '../core/localDb';
@@ -47,6 +51,9 @@ export interface CaptureScreenProps {
   onSubmissionCreated: (submission: SubmissionRecord) => void;
   onGatewayError: (err: GatewayApiError) => void;
   onOpenExamCrud: () => void;
+  onOpenGuide?: (initialTab?: 'tour' | 'handbook' | 'checklist') => void;
+  onLoadSampleSubmission?: () => Promise<void>;
+  tipsResetTick?: number;
 }
 
 type PreparedGradePage = CapturedPageDraft & {
@@ -164,6 +171,9 @@ export const CaptureScreen: React.FC<CaptureScreenProps> = ({
   onSubmissionCreated,
   onGatewayError,
   onOpenExamCrud,
+  onOpenGuide,
+  onLoadSampleSubmission,
+  tipsResetTick = 0,
 }) => {
   const insets = useSafeAreaInsets();
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -178,6 +188,46 @@ export const CaptureScreen: React.FC<CaptureScreenProps> = ({
   const [gradingStepText, setGradingStepText] = useState<string>('');
   const [cancelNotice, setCancelNotice] = useState<string>('');
   const [previewUri, setPreviewUri] = useState<string | null>(null);
+  const [tipsHidden, setTipsHidden] = useState<boolean>(false);
+  const [loadingSample, setLoadingSample] = useState<boolean>(false);
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const hidden = await getSavedCaptureTipsHidden();
+        if (mounted) {
+          setTipsHidden(Boolean(hidden));
+        }
+      } catch {
+        if (mounted) {
+          setTipsHidden(false);
+        }
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [tipsResetTick]);
+
+  const handleHideTips = async () => {
+    setTipsHidden(true);
+    try {
+      await saveCaptureTipsHidden(true);
+    } catch {
+      // Ignore storage error
+    }
+  };
+
+  const handleLoadSamplePress = async () => {
+    if (!onLoadSampleSubmission || loadingSample || grading) return;
+    setLoadingSample(true);
+    try {
+      await onLoadSampleSubmission();
+    } finally {
+      setLoadingSample(false);
+    }
+  };
 
   // Recover pending camera photo if Samsung OneUI / Android killed MainActivity during capture
   useEffect(() => {
@@ -438,6 +488,93 @@ export const CaptureScreen: React.FC<CaptureScreenProps> = ({
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
     >
+      {/* Floating Quick-Start & Photo Tips Card */}
+      {pages.length === 0 && !tipsHidden ? (
+        <View
+          style={[
+            styles.tipsCard,
+            {
+              backgroundColor: colors.card,
+              borderColor: colors.primary,
+            },
+            getFloatingCardShadow(colors.mode),
+          ]}
+        >
+          <View style={styles.tipsHeaderRow}>
+            <Text style={[styles.tipsTitle, { color: colors.text }]} numberOfLines={1}>
+              💡 Khởi động nhanh & Mẹo chụp chuẩn
+            </Text>
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={handleHideTips}
+              accessibilityLabel="Ẩn thẻ mẹo chụp"
+              style={[styles.hideTipsBtn, { backgroundColor: colors.cardSoft }]}
+            >
+              <Text style={[styles.hideTipsBtnText, { color: colors.textSecondary }]}>
+                Ẩn
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.tipsBulletsCol}>
+            <View style={[styles.tipChipRow, { backgroundColor: colors.cardSoft }]}>
+              <Text style={[styles.tipChipText, { color: colors.text }]}>
+                📐 Đặt thẳng góc, đủ sáng, không che mép chữ
+              </Text>
+            </View>
+            <View style={[styles.tipChipRow, { backgroundColor: colors.cardSoft }]}>
+              <Text style={[styles.tipChipText, { color: colors.text }]}>
+                ✏️ Chỗ học sinh gạch ngang rõ AI sẽ tự bỏ qua
+              </Text>
+            </View>
+            <View style={[styles.tipChipRow, { backgroundColor: colors.cardSoft }]}>
+              <Text style={[styles.tipChipText, { color: colors.text }]}>
+                📑 Bài nhiều tờ chụp nối tiếp theo thứ tự Tr.1 → Tr.N
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.tipsQuickActionsRow}>
+            <TouchableOpacity
+              activeOpacity={0.82}
+              onPress={() => onOpenGuide?.('tour')}
+              style={[
+                styles.tipsGuideBtn,
+                {
+                  backgroundColor: colors.primarySoft,
+                  borderColor: colors.primary,
+                },
+              ]}
+            >
+              <Text
+                style={[styles.tipsGuideBtnText, { color: colors.primary }]}
+                numberOfLines={1}
+              >
+                📖 Hướng dẫn 5 bước
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              disabled={loadingSample || grading}
+              onPress={handleLoadSamplePress}
+              style={[
+                styles.tipsSampleBtn,
+                { backgroundColor: colors.accent },
+              ]}
+            >
+              {loadingSample ? (
+                <ActivityIndicator size="small" color="#3A2600" />
+              ) : (
+                <Text style={styles.tipsSampleBtnText} numberOfLines={1}>
+                  🧪 Xem bài chấm mẫu
+                </Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
+
       {/* Card 1: Chọn Đề / Barem & Tên Học Sinh */}
       <View
         style={[
@@ -579,6 +716,20 @@ export const CaptureScreen: React.FC<CaptureScreenProps> = ({
             <Text style={[styles.emptyTrayText, { color: colors.textSecondary }]}>
               Chưa có trang bài làm nào. Hãy bấm Chụp bài ngay hoặc Chọn nhiều ảnh rõ nét từ trên xuống.
             </Text>
+            {tipsHidden && onLoadSampleSubmission ? (
+              <TouchableOpacity
+                activeOpacity={0.78}
+                disabled={loadingSample || grading}
+                onPress={handleLoadSamplePress}
+                style={styles.emptyTrayInlineSampleBtn}
+              >
+                <Text style={[styles.emptyTrayInlineSampleText, { color: colors.primary }]}>
+                  {loadingSample
+                    ? 'Đang nạp bài mẫu đã chấm...'
+                    : 'Chưa có bài giấy trên tay? Bấm xem thử Bài mẫu đã chấm →'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         ) : (
           <ScrollView
@@ -829,6 +980,77 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: 15,
   },
+  tipsCard: {
+    borderRadius: 20,
+    padding: 13,
+    borderWidth: 1,
+  },
+  tipsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 9,
+  },
+  tipsTitle: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  hideTipsBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  hideTipsBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  tipsBulletsCol: {
+    gap: 5,
+    marginBottom: 10,
+  },
+  tipChipRow: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  tipChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  tipsQuickActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  tipsGuideBtn: {
+    flex: 1,
+    height: 38,
+    borderRadius: 11,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tipsGuideBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  tipsSampleBtn: {
+    flex: 1,
+    height: 38,
+    borderRadius: 11,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tipsSampleBtnText: {
+    color: '#3A2600',
+    fontSize: 12,
+    fontWeight: '900',
+  },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -927,6 +1149,16 @@ const styles = StyleSheet.create({
   emptyTrayText: {
     fontSize: 12,
     lineHeight: 18,
+    textAlign: 'center',
+  },
+  emptyTrayInlineSampleBtn: {
+    marginTop: 9,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
+  emptyTrayInlineSampleText: {
+    fontSize: 12,
+    fontWeight: '800',
     textAlign: 'center',
   },
   trayScroll: {

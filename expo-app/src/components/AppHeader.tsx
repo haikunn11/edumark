@@ -23,6 +23,8 @@ export interface AppHeaderProps {
   usingDemoMode?: boolean;
   gatewayUnconfigured?: boolean;
   onPressStatus: () => void;
+  onPressHelp?: () => void;
+  showHelpDot?: boolean;
 }
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
@@ -34,6 +36,8 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   usingDemoMode = false,
   gatewayUnconfigured = false,
   onPressStatus,
+  onPressHelp,
+  showHelpDot = false,
 }) => {
   const shortVersion = APP_VERSION ? `v${APP_VERSION.split('.').slice(0, 2).join('.')}` : 'v1.0';
 
@@ -135,6 +139,29 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 
         <TouchableOpacity
           activeOpacity={0.78}
+          onPress={onPressHelp}
+          accessibilityLabel="Mở hướng dẫn sử dụng"
+          style={[
+            styles.themeBtn,
+            {
+              backgroundColor: showHelpDot ? colors.accentSoft : colors.cardSoft,
+              borderColor: showHelpDot ? colors.accent : colors.border,
+            },
+          ]}
+        >
+          <Text style={styles.helpEmoji}>❓</Text>
+          {showHelpDot ? (
+            <View
+              style={[
+                styles.helpBadgeDot,
+                { backgroundColor: colors.accent },
+              ]}
+            />
+          ) : null}
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          activeOpacity={0.78}
           onPress={onToggleTheme}
           accessibilityLabel="Đổi giao diện Sáng hoặc Tối"
           style={[
@@ -205,16 +232,16 @@ const styles = StyleSheet.create({
   actionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
   },
   statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 9,
+    paddingHorizontal: 8,
     paddingVertical: 6,
     borderRadius: 999,
-    maxWidth: 162,
+    maxWidth: 138,
   },
   statusDot: {
     width: 7,
@@ -232,6 +259,18 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  helpEmoji: {
+    fontSize: 14,
+  },
+  helpBadgeDot: {
+    position: 'absolute',
+    top: 3,
+    right: 3,
+    width: 8,
+    height: 8,
+    borderRadius: 999,
   },
   themeEmoji: {
     fontSize: 15,

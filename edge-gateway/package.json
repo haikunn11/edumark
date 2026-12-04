@@ -1,6 +1,6 @@
 {
   "name": "edumark-edge-gateway",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "EduMark AI v1.0.0 Serverless Edge Gateway (Cloudflare Workers + D1 SQLite $0)",
   "private": true,
   "type": "module",

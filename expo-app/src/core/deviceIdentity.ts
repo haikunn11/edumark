@@ -10,6 +10,8 @@ const KEY_GATEWAY_URL = 'edumark_gateway_url';
 const KEY_DIRECT_API_KEY = 'edumark_direct_api_key';
 const KEY_THEME_MODE = 'edumark_theme_mode';
 const KEY_DEMO_MODE = 'edumark_demo_mode';
+const KEY_ONBOARDING_DONE = 'edumark_onboarding_v1_done';
+const KEY_CAPTURE_TIPS_HIDDEN = 'edumark_capture_tips_hidden';
 
 const memoryStore = new Map<string, string>();
 let secureStoreSupportedPromise: Promise<boolean> | null = null;
@@ -274,4 +276,22 @@ export async function getSavedDemoMode(): Promise<boolean> {
 
 export async function saveDemoMode(enabled: boolean): Promise<void> {
   await writeSecret(KEY_DEMO_MODE, enabled ? '1' : '');
+}
+
+export async function getSavedOnboardingCompleted(): Promise<boolean> {
+  const raw = (await readSecret(KEY_ONBOARDING_DONE)).trim().toLowerCase();
+  return raw === '1' || raw === 'true';
+}
+
+export async function saveOnboardingCompleted(completed: boolean): Promise<void> {
+  await writeSecret(KEY_ONBOARDING_DONE, completed ? '1' : '');
+}
+
+export async function getSavedCaptureTipsHidden(): Promise<boolean> {
+  const raw = (await readSecret(KEY_CAPTURE_TIPS_HIDDEN)).trim().toLowerCase();
+  return raw === '1' || raw === 'true';
+}
+
+export async function saveCaptureTipsHidden(hidden: boolean): Promise<void> {
+  await writeSecret(KEY_CAPTURE_TIPS_HIDDEN, hidden ? '1' : '');
 }

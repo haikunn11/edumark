@@ -1,4 +1,4 @@
-# EduMark AI — Ứng Dụng Di Động Chấm Bài Tự Luận Viết Tay Thông Minh (`v1.0.0`)
+# EduMark AI — Ứng Dụng Di Động Chấm Bài Tự Luận Viết Tay Thông Minh (`v1.1.0`)
 
 > **🎯 Mục tiêu cuối cùng (North Star):** Mở **App** → **Chụp bài làm viết tay của học sinh** → **Nhìn trọn vẹn 100% dữ liệu chữ viết tay** → **Chấm bài chuẩn xác**.
 
@@ -6,9 +6,12 @@
 
 ---
 
-## 🌟 Điểm Nổi Bật Ở `v1.0.0` (Kiến Trúc App Độc Lập — Chi Phí `$0`)
+## 🌟 Điểm Nổi Bật Ở `v1.1.0` (Kiến Trúc App Độc Lập — Chi Phí `$0`)
 
-1. **Cài App `$0` trên cả iPhone & Samsung (Không tốn phí App Store `$99/năm` hay CH Play `$25`):**
+1. **Onboarding Lần Đầu Tự Động, Cẩm Nang Tra Cứu A–Z & Bài Chấm Mẫu 1-Chạm (`v1.1.0`):**
+   - Lần đầu mở App tự động đón người dùng bằng **Lộ trình 5 bước trực quan**; nút **`❓`** trên thanh tiêu đề mở lại **Cẩm nang 3 tab** (`Lộ trình 5 bước`, `Cẩm nang A–Z` tìm kiếm tiếng Việt không dấu, `Checklist Tân thủ`) bất cứ lúc nào.
+   - Bấm **`🧪 Nạp Bài Mẫu & Xem Đối Soát Ngay (1 chạm)`** nạp tức thì 1 tờ bài làm Đại số 9 viết tay minh họa (có câu đúng, dòng gạch xóa đỏ và lỗi lan truyền) vào màn Đối soát mà không cần có sẵn bài giấy hay mạng.
+2. **Cài App `$0` trên cả iPhone & Samsung (Không tốn phí App Store `$99/năm` hay CH Play `$25`):**
    - **Samsung / Android:** Tải và cài trực tiếp gói **`EduMarkAI-Standalone.apk`** độc lập (tự động build bằng Node 24 & ký chứng chỉ Release thật trên GitHub Actions `build-expo-apk.yml`, chặn quyền thừa `RECORD_AUDIO`/`SYSTEM_ALERT_WINDOW` tránh cảnh báo Samsung Auto Blocker).
    - **iPhone / iPad:** Cài **Expo Go** miễn phí từ App Store rồi quét QR mở thẳng bản Native 100% của EduMark AI (không hết hạn sau 7 ngày, không cần máy Mac hay cắm cáp).
    - **Chấm thử ngay lập tức 0 cấu hình:** Tích hợp sẵn **Chế độ Chấm thử Offline (`mock_demo`)**, hoặc dán **Gemini API Key cá nhân miễn phí**, hoặc kết nối **Edge Gateway của trường/nhóm**.

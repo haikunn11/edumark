@@ -126,7 +126,7 @@ export async function handleRequest(
       return jsonResponse({
         status: "ok",
         service: "EduMark AI Edge Gateway",
-        version: "1.0.0",
+        version: "1.1.0",
         ai_configured: aiCfg.configured,
         ai_provider: aiCfg.provider,
       });

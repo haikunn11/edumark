@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Alert,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -12,15 +13,20 @@ import {
 } from 'react-native-safe-area-context';
 import { AccessGateModal } from './src/components/AccessGateModal';
 import { AppHeader } from './src/components/AppHeader';
+import { UserGuideModal } from './src/components/UserGuideModal';
 import {
   getOrCreateDeviceId,
   getSavedDemoMode,
   getSavedDirectApiKey,
   getSavedGatewayUrl,
+  getSavedOnboardingCompleted,
   getSavedThemeMode,
+  saveCaptureTipsHidden,
+  saveDemoMode,
+  saveOnboardingCompleted,
   saveThemeMode,
 } from './src/core/deviceIdentity';
-import { initLocalDb } from './src/core/localDb';
+import { initLocalDb, saveLocalSubmission } from './src/core/localDb';
 import {
   GatewayApiError,
   type AccessStatusResponse,
@@ -32,6 +38,10 @@ import { CaptureScreen } from './src/screens/CaptureScreen';
 import { DataCrudScreen } from './src/screens/DataCrudScreen';
 import { ReviewScreen } from './src/screens/ReviewScreen';
 import { checkAccessStatus } from './src/services/gatewayClient';
+import {
+  buildSampleGuidedSubmission,
+  type GuideTargetTab,
+} from './src/services/userGuideData';
 import {
   getFloatingCardShadow,
   getThemeColors,
@@ -67,6 +77,12 @@ function AppShell() {
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('unconfigured');
   const [gateModalVisible, setGateModalVisible] = useState<boolean>(false);
   const [gateError, setGateError] = useState<GatewayApiError | null>(null);
+
+  const [guideVisible, setGuideVisible] = useState<boolean>(false);
+  const [guideInitialTab, setGuideInitialTab] = useState<'tour' | 'handbook' | 'checklist'>('tour');
+  const [isFirstRunGuide, setIsFirstRunGuide] = useState<boolean>(false);
+  const [onboardingDone, setOnboardingDone] = useState<boolean>(true);
+  const [tipsResetTick, setTipsResetTick] = useState<number>(0);
 
   const colors = getThemeColors(themeMode);
   const usingDirectApiKey = connectionMode === 'direct';
@@ -160,6 +176,26 @@ function AppShell() {
       } catch {
         // Fallback to default light mode
       }
+
+      try {
+        const done = await getSavedOnboardingCompleted();
+        if (mounted) {
+          setOnboardingDone(done);
+          if (!done) {
+            setIsFirstRunGuide(true);
+            setGuideInitialTab('tour');
+            setGuideVisible(true);
+          }
+        }
+      } catch {
+        if (mounted) {
+          setOnboardingDone(false);
+          setIsFirstRunGuide(true);
+          setGuideInitialTab('tour');
+          setGuideVisible(true);
+        }
+      }
+
       if (mounted) {
         await refreshAccessAndMode();
       }
@@ -194,6 +230,77 @@ function AppShell() {
     setRefreshTick((t) => t + 1);
   };
 
+  const handleCloseGuide = useCallback(async (markCompleted = true) => {
+    setGuideVisible(false);
+    setIsFirstRunGuide(false);
+    if (markCompleted) {
+      setOnboardingDone(true);
+      try {
+        await saveOnboardingCompleted(true);
+      } catch {
+        // Soft storage fallback
+      }
+    }
+  }, []);
+
+  const handleGuideNavigateTab = useCallback(
+    async (
+      tab: GuideTargetTab,
+      options?: { crudSubTab?: 'submissions' | 'exams' },
+    ) => {
+      if (tab === 'crud') {
+        setCrudInitialSubTab(options?.crudSubTab || 'submissions');
+      }
+      setActiveTab(tab);
+      setGuideVisible(false);
+      setIsFirstRunGuide(false);
+      setOnboardingDone(true);
+      try {
+        await saveOnboardingCompleted(true);
+      } catch {
+        // Ignore storage error
+      }
+    },
+    [],
+  );
+
+  const handleLoadSampleSubmission = useCallback(async () => {
+    try {
+      if (connectionMode === 'unconfigured') {
+        await saveDemoMode(true);
+      }
+      const sample = buildSampleGuidedSubmission();
+      const saved = await saveLocalSubmission(sample);
+      try {
+        await saveOnboardingCompleted(true);
+      } catch {
+        // Soft storage fallback
+      }
+      setOnboardingDone(true);
+      setGuideVisible(false);
+      setIsFirstRunGuide(false);
+      await refreshAccessAndMode();
+      setRefreshTick((t) => t + 1);
+      setActiveSubmissionId(saved.submission_id);
+      setActiveTab('review');
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Không thể nạp bài chấm mẫu vào kho cục bộ.';
+      Alert.alert('Lỗi nạp bài mẫu', msg);
+    }
+  }, [connectionMode, refreshAccessAndMode]);
+
+  const handleResetCaptureTips = useCallback(async () => {
+    try {
+      await saveCaptureTipsHidden(false);
+    } catch {
+      // Ignore storage error
+    }
+    setTipsResetTick((t) => t + 1);
+  }, []);
+
   return (
     <View
       style={[
@@ -226,6 +333,12 @@ function AppShell() {
             setActiveTab('share');
           }
         }}
+        onPressHelp={() => {
+          setIsFirstRunGuide(false);
+          setGuideInitialTab('tour');
+          setGuideVisible(true);
+        }}
+        showHelpDot={!onboardingDone}
       />
 
       <View style={styles.screenViewport}>
@@ -239,6 +352,13 @@ function AppShell() {
               setCrudInitialSubTab('exams');
               setActiveTab('crud');
             }}
+            onOpenGuide={(initialTab = 'tour') => {
+              setIsFirstRunGuide(false);
+              setGuideInitialTab(initialTab);
+              setGuideVisible(true);
+            }}
+            onLoadSampleSubmission={handleLoadSampleSubmission}
+            tipsResetTick={tipsResetTick}
           />
         ) : null}
 
@@ -360,6 +480,19 @@ function AppShell() {
         }}
         onJumpToAdmin={() => setActiveTab('admin')}
         onJumpToShareSettings={() => setActiveTab('share')}
+      />
+
+      <UserGuideModal
+        visible={guideVisible}
+        isFirstRun={isFirstRunGuide}
+        initialTab={guideInitialTab}
+        colors={colors}
+        connectionConfigured={connectionMode !== 'unconfigured'}
+        refreshTick={refreshTick}
+        onClose={handleCloseGuide}
+        onNavigateTab={handleGuideNavigateTab}
+        onLoadSampleSubmission={handleLoadSampleSubmission}
+        onResetCaptureTips={handleResetCaptureTips}
       />
     </View>
   );
