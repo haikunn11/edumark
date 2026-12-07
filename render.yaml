@@ -1,3 +1,18 @@
+# ==============================================================================
+# CẢNH BÁO QUAN TRỌNG VỀ RENDER POSTGRESQL FREE TIER:
+# Render `plan: free` PostgreSQL sẽ BỊ XÓA VĨNH VIỄN SAU 30 NGÀY!
+# Để lưu dữ liệu bền vững cho vận hành thực tế:
+#   - Khuyến nghị 1 (Miễn phí lâu dài): Dùng Neon.tech hoặc Supabase Free Tier,
+#     xóa block `databases:` bên dưới và đặt `DATABASE_URL` dạng `sync: false`
+#     (EduMark tự tương thích Transaction Pooler của Neon `-pooler` & Supabase `:6543`).
+#   - Khuyến nghị 2 (Trả phí Render): Đổi `plan: free` -> `plan: basic-256mb`.
+# ==============================================================================
+databases:
+  - name: edumark-postgres
+    databaseName: edumark
+    user: edumark_app
+    plan: free
+
 services:
   - type: web
     name: edumark-ai
@@ -8,6 +23,22 @@ services:
     envVars:
       - key: ENVIRONMENT
         value: staging
+      - key: DATABASE_URL
+        fromDatabase:
+          name: edumark-postgres
+          property: connectionString
+      - key: DB_SSL_MODE
+        value: require
+      - key: DB_POOL_MAX
+        value: "5"
+      - key: REQUIRE_POSTGRES
+        value: "true"
+      - key: EDUMARK_DB_ENCRYPTION_KEY
+        generateValue: true
+      - key: EDUMARK_DB_ENCRYPTION_KEY_PREV
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
       - key: AI_PROVIDER
         value: gemini
       - key: GEMINI_API_KEY

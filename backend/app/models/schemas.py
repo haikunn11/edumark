@@ -49,6 +49,9 @@ class QuestionRubric(BaseModel):
     total_points: float = Field(default=0.0, ge=0.0)
     allow_alternative_solutions: bool = True
     allow_error_propagation: bool = True
+    reference_solution: str = Field(default="", description="Lời giải chuẩn (AI tự giải trước hoặc trích từ đáp án)")
+    hint_steps: list[str] = Field(default_factory=list, description="Gợi ý từng bước ngắn gọn cho câu hỏi")
+    difficulty_level: str = Field(default="basic", description="Mức độ: basic | medium | advanced")
     criteria: list[RubricCriterion] = Field(default_factory=list)
 
     def model_post_init(self, __context):
@@ -59,6 +62,8 @@ class QuestionRubric(BaseModel):
         if not self.total_points and self.criteria:
             self.total_points = round(sum(c.max_points for c in self.criteria), 2)
             self.max_score = self.total_points
+        if self.difficulty_level not in ("basic", "medium", "advanced"):
+            self.difficulty_level = "basic"
 
 
 class ExamRubric(BaseModel):
@@ -69,6 +74,10 @@ class ExamRubric(BaseModel):
     grade: int = 9
     total_points: float = 0.0
     rubric_version: int = 1
+    source_mode: str = Field(
+        default="manual",
+        description="Nguồn tạo barem: manual | exam_only_presolve | rubric_with_key | ai_generate",
+    )
     questions: list[QuestionRubric] = Field(default_factory=list)
 
     def model_post_init(self, __context):
@@ -262,6 +271,64 @@ class CriterionEvaluation(BaseModel):
             self.max_score = self.max_points
 
 
+class GeometryPoint(BaseModel):
+    id: str
+    x: float
+    y: float
+    label_dx: float = 0.0
+    label_dy: float = -4.0
+
+
+class GeometrySegment(BaseModel):
+    p1: str
+    p2: str
+    style: str = "solid"  # "solid" | "dashed" | "dotted"
+    tick_marks: int = Field(default=0, ge=0, le=3)
+    label: str = ""
+
+    def model_post_init(self, __context):
+        if self.style not in ("solid", "dashed", "dotted"):
+            self.style = "solid"
+
+
+class GeometryCircle(BaseModel):
+    center: str
+    radius: float = Field(gt=0.0)
+    label: str = ""
+
+
+class GeometryRightAngle(BaseModel):
+    vertex: str
+    p1: str
+    p2: str
+
+
+class GeometryAngleArc(BaseModel):
+    vertex: str
+    p1: str
+    p2: str
+    label: str = ""
+    arcs: int = Field(default=1, ge=1, le=3)
+
+
+class GeometryParallelMark(BaseModel):
+    p1: str
+    p2: str
+    count: int = Field(default=1, ge=1, le=3)
+
+
+class GeometryDiagramSpec(BaseModel):
+    title: str = ""
+    view_box: str = "0 0 100 100"
+    points: list[GeometryPoint] = Field(default_factory=list)
+    segments: list[GeometrySegment] = Field(default_factory=list)
+    circles: list[GeometryCircle] = Field(default_factory=list)
+    right_angles: list[GeometryRightAngle] = Field(default_factory=list)
+    angle_arcs: list[GeometryAngleArc] = Field(default_factory=list)
+    parallel_marks: list[GeometryParallelMark] = Field(default_factory=list)
+    notes: str = ""
+
+
 class QuestionGradingResult(BaseModel):
     question_id: str
     suggested_score: float = 0.0
@@ -278,6 +345,11 @@ class QuestionGradingResult(BaseModel):
     confidence: float = 1.0
     confidence_level: str = "green"  # "green" | "yellow" | "red"
     teacher_summary_comment: str = ""
+    difficulty_level: str = "basic"  # "basic" | "medium" | "advanced"
+    is_unsolved: bool = False
+    hint_steps: list[str] = Field(default_factory=list)
+    suggested_solution: str = ""
+    geometry_diagram: GeometryDiagramSpec | None = None
 
     def model_post_init(self, __context):
         if self.suggested_score and not self.earned_points:
@@ -292,6 +364,8 @@ class QuestionGradingResult(BaseModel):
             self.criteria_evaluations = self.criteria_evaluation
         elif self.criteria_evaluations and not self.criteria_evaluation:
             self.criteria_evaluation = self.criteria_evaluations
+        if self.difficulty_level not in ("basic", "medium", "advanced"):
+            self.difficulty_level = "basic"
 
 
 class GradingResult(BaseModel):
@@ -353,6 +427,7 @@ class SubmissionGradingRecord(BaseModel):
     total_points: float = 10.0
     final_score: float | None = None
     overall_comment: str = ""
+    grading_strictness: str = "lenient"  # "lenient" | "standard" | "strict"
     needs_teacher_review: bool = False
     teacher_note: str | None = None
     created_at: str = ""

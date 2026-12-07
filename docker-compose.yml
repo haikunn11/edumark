@@ -1,0 +1,50 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: edumark-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-edumark}
+      POSTGRES_USER: ${POSTGRES_USER:-edumark_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - edumark_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-edumark_app} -d ${POSTGRES_DB:-edumark}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: edumark-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Production fail-closed yêu cầu đặt EDUMARK_DB_ENCRYPTION_KEY trong .env (giữ :- để `docker compose up -d db` không lỗi)
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-edumark_app}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-edumark}
+      DB_SSL_MODE: disable
+      DB_POOL_MIN: ${DB_POOL_MIN:-1}
+      DB_POOL_MAX: ${DB_POOL_MAX:-5}
+      REQUIRE_POSTGRES: "true"
+      EDUMARK_DB_ENCRYPTION_KEY: ${EDUMARK_DB_ENCRYPTION_KEY:-}
+      EDUMARK_DB_ENCRYPTION_KEY_PREV: ${EDUMARK_DB_ENCRYPTION_KEY_PREV:-}
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      AI_PROVIDER: ${AI_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8008}:8000"
+
+volumes:
+  edumark_pgdata:

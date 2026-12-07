@@ -1023,8 +1023,8 @@ def test_v13_09_access_check_enrichment_cache_control_and_version():
         cc = (r_m.headers.get("cache-control") or "").lower()
         assert "no-cache" in cc and "must-revalidate" in cc
 
-    assert client.get("/health").json()["version"] == "1.3.2"
-    assert client.get("/api/v1/health").json()["version"] == "1.3.2"
+    assert client.get("/health").json()["version"] == "1.4.0"
+    assert client.get("/api/v1/health").json()["version"] == "1.4.0"
 
 
 # ==============================================================================

@@ -32,7 +32,12 @@ from backend.app.services.agent1_ocr import (
 from backend.app.services.agent2_grader import (
     build_concise_overall_comment,
     fit_result_to_max,
+    normalize_grading_strictness,
     reasoning_agent,
+)
+from backend.app.services.geometry_builder import (
+    extract_geometry_diagram_from_image,
+    select_primary_geometry_candidate,
 )
 from backend.app.services.math_verifier import verify_question_math
 from backend.app.services.provider_auth import _redact_secret, get_ai_request_context
@@ -103,6 +108,7 @@ class AutomatedGradingPipeline:
         page_filenames: list[str] | None = None,
         progress_callback: Callable[[str, int, str, int | None, int | None], None] | None = None,
         cancel_event=None,
+        grading_strictness: str = "lenient",
     ) -> SubmissionGradingRecord:
         return self.process_multipage_submission(
             pages_bytes=[image_bytes],
@@ -113,6 +119,7 @@ class AutomatedGradingPipeline:
             page_filenames=page_filenames,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
+            grading_strictness=grading_strictness,
         )
 
     def process_multipage_submission(
@@ -125,10 +132,12 @@ class AutomatedGradingPipeline:
         page_filenames: list[str] | None = None,
         progress_callback: Callable[[str, int, str, int | None, int | None], None] | None = None,
         cancel_event=None,
+        grading_strictness: str = "lenient",
     ) -> SubmissionGradingRecord:
         if not pages_bytes:
             raise ValueError("Danh sách trang ảnh bài thi không được rỗng.")
 
+        strictness = normalize_grading_strictness(grading_strictness)
         total_pages = len(pages_bytes)
 
         def _report(stage: str, pct: int, detail: str, done_pages: int | None = None) -> None:
@@ -180,6 +189,7 @@ class AutomatedGradingPipeline:
             status=SubmissionStatus.UPLOADED,
             image_hash=img_hash,
             cache_hit=False,
+            grading_strictness=strictness,
             created_at=datetime.now(timezone.utc).isoformat(),
         )
 
@@ -400,22 +410,72 @@ class AutomatedGradingPipeline:
         sympy_ms = int(round((time.perf_counter() - t_sympy_start) * 1000))
         _report("math_verify", 64, "Hoàn tất kiểm chứng toán học SymPy.", total_pages)
 
-        # --- BƯỚC 4: Agent 2 Precision Grader ---
+        # --- BƯỚC 4: Agent 2 Precision Grader (+ Auto-Geometry song song ẩn độ trễ <= 1 hình/bài) ---
         _check_cancelled()
         _report("grading", 66, f"AI đang chấm chi tiết {len(extracted_questions)} câu hỏi...", total_pages)
         t_grade_start = time.perf_counter()
         if hasattr(self.reasoning_agent, "reset_last_usage"):
             self.reasoning_agent.reset_last_usage()
 
+        # Khởi chạy trích xuất vector hình học song song với Agent 2 (ẩn hoàn toàn độ trễ, <= 1 hình/bài)
+        geom_pool: ThreadPoolExecutor | None = None
+        geom_future = None
+        geom_target_q: ExtractedQuestion | None = None
+        before_geom_ctx_ocr_tot = ctx.snapshot_ocr_usage().get("total_tokens", 0) if ctx is not None else 0
+        if (
+            is_live_key
+            and len(pages_bytes) <= 6
+            and extracted_questions
+            and not (cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)())
+        ):
+            try:
+                geom_cand = select_primary_geometry_candidate(extracted_questions)
+                if geom_cand is not None:
+                    geom_target_q, geom_pno, geom_ctx_text = geom_cand
+                    clamped_pno = max(1, min(len(pages_bytes), int(geom_pno or 1)))
+                    geom_orient = (
+                        geom_target_q.orientation_deg
+                        if geom_target_q.orientation_deg in (90, 180, 270)
+                        else next(
+                            (
+                                q.orientation_deg
+                                for q in extracted_questions
+                                if q.orientation_deg in (90, 180, 270)
+                                and any(ln.page_no == clamped_pno for ln in q.lines)
+                            ),
+                            0,
+                        )
+                    )
+                    geom_pool = ThreadPoolExecutor(max_workers=1)
+                    geom_ctx = contextvars.copy_context()
+                    geom_future = geom_pool.submit(
+                        geom_ctx.run,
+                        extract_geometry_diagram_from_image,
+                        pages_bytes[clamped_pno - 1],
+                        geom_target_q.question_id,
+                        geom_ctx_text,
+                        geom_orient,
+                    )
+            except Exception as geom_init_err:
+                sec = ctx.config.effective_secret if (ctx and ctx.config) else ""
+                print(f"[Pipeline Geometry Init Warning] {_redact_secret(str(geom_init_err), sec)}")
+
         is_fixed_rubric = rubric.exam_id != "AUTO" and bool(rubric.questions)
         matched_rubric_map: dict[str, ExtractedQuestion] = {}
 
         if not is_fixed_rubric:
             if len(extracted_questions) > 1:
-                exam_title, multi_res = self.reasoning_agent.grade_auto_rubric_multi(
-                    extracted_questions,
-                    mv_map=mv_map,
-                )
+                try:
+                    exam_title, multi_res = self.reasoning_agent.grade_auto_rubric_multi(
+                        extracted_questions,
+                        mv_map=mv_map,
+                        grading_strictness=strictness,
+                    )
+                except TypeError:
+                    exam_title, multi_res = self.reasoning_agent.grade_auto_rubric_multi(
+                        extracted_questions,
+                        mv_map=mv_map,
+                    )
                 rubric.title = exam_title
                 record.exam_title = exam_title
                 record.question_results.extend(multi_res)
@@ -423,10 +483,17 @@ class AutomatedGradingPipeline:
                 any_review_needed = any(r.needs_review for r in multi_res)
                 record.total_points = round(sum((r.total_points or r.max_score) for r in multi_res), 2) or 10.0
             elif extracted_questions:
-                exam_title, q_result = self.reasoning_agent.grade_auto_rubric(
-                    extracted_questions,
-                    math_verification=primary_mv,
-                )
+                try:
+                    exam_title, q_result = self.reasoning_agent.grade_auto_rubric(
+                        extracted_questions,
+                        math_verification=primary_mv,
+                        grading_strictness=strictness,
+                    )
+                except TypeError:
+                    exam_title, q_result = self.reasoning_agent.grade_auto_rubric(
+                        extracted_questions,
+                        math_verification=primary_mv,
+                    )
                 rubric.title = exam_title
                 record.exam_title = exam_title
                 record.question_results.append(q_result)
@@ -439,11 +506,19 @@ class AutomatedGradingPipeline:
                 record.total_points = 10.0
         else:
             # v1.3.0: Dùng bộ khớp 5 tầng `match_student_questions_to_rubric` + `grade_with_exam_rubric`
-            q_results, matched_rubric_map = self.reasoning_agent.grade_with_exam_rubric(
-                extracted_questions,
-                rubric,
-                mv_map=mv_map,
-            )
+            try:
+                q_results, matched_rubric_map = self.reasoning_agent.grade_with_exam_rubric(
+                    extracted_questions,
+                    rubric,
+                    mv_map=mv_map,
+                    grading_strictness=strictness,
+                )
+            except TypeError:
+                q_results, matched_rubric_map = self.reasoning_agent.grade_with_exam_rubric(
+                    extracted_questions,
+                    rubric,
+                    mv_map=mv_map,
+                )
             record.question_results.extend(q_results)
             total_ai_score = round(sum(r.suggested_score for r in q_results), 2)
             any_review_needed = any(r.needs_review for r in q_results)
@@ -452,6 +527,49 @@ class AutomatedGradingPipeline:
                 or rubric.total_points
                 or 10.0
             )
+
+        # Thu nhận kết quả dựng lại hình học (timeout cứng 25s, KHÔNG bao giờ làm hỏng lượt chấm!)
+        if geom_future is not None:
+            try:
+                geom_spec, geom_usage = geom_future.result(timeout=25)
+                if geom_spec is not None and geom_target_q is not None and record.question_results:
+                    target_res = None
+                    if is_fixed_rubric and matched_rubric_map:
+                        for rq_id, mapped_sq in matched_rubric_map.items():
+                            if mapped_sq is geom_target_q or mapped_sq.question_id == geom_target_q.question_id:
+                                target_res = next(
+                                    (qr for qr in record.question_results if qr.question_id == rq_id),
+                                    None,
+                                )
+                                if target_res is not None:
+                                    break
+                    if target_res is None:
+                        target_res = next(
+                            (qr for qr in record.question_results if qr.question_id == geom_target_q.question_id),
+                            None,
+                        )
+                    if target_res is None:
+                        target_res = record.question_results[0]
+                    target_res.geometry_diagram = geom_spec
+
+                if ctx is not None:
+                    after_geom_ctx = ctx.snapshot_ocr_usage()
+                    if after_geom_ctx.get("total_tokens", 0) > before_geom_ctx_ocr_tot:
+                        ocr_usage = after_geom_ctx
+                elif geom_usage and int(geom_usage.get("total_tokens", 0) or 0) > 0:
+                    ocr_usage = dict(ocr_usage)
+                    ocr_usage["input_tokens"] = int(ocr_usage.get("input_tokens", 0) or 0) + int(geom_usage.get("input_tokens", 0) or 0)
+                    ocr_usage["output_tokens"] = int(ocr_usage.get("output_tokens", 0) or 0) + int(geom_usage.get("output_tokens", 0) or 0)
+                    ocr_usage["thinking_tokens"] = int(ocr_usage.get("thinking_tokens", 0) or 0) + int(geom_usage.get("thinking_tokens", 0) or 0)
+                    ocr_usage["total_tokens"] = int(ocr_usage.get("total_tokens", 0) or 0) + int(geom_usage.get("total_tokens", 0) or 0)
+            except Exception as geom_err:
+                sec = ctx.config.effective_secret if (ctx and ctx.config) else ""
+                print(f"[Pipeline Geometry Warning] Bỏ qua tự dựng hình: {_redact_secret(str(geom_err), sec)}")
+            finally:
+                if geom_pool is not None:
+                    geom_pool.shutdown(wait=False)
+        elif geom_pool is not None:
+            geom_pool.shutdown(wait=False)
 
         _report("grading", 86, "Đã hoàn tất chấm sơ khảo toàn bài.", total_pages)
 
@@ -650,19 +768,38 @@ class AutomatedGradingPipeline:
                                 "total_tokens": 0,
                             }
                         if is_fixed_rubric and q_res_c.question_id in rq_by_id:
-                            new_res = self.reasoning_agent.grade_question(
-                                sq_c,
-                                rq_by_id[q_res_c.question_id],
-                                run_self_critique=True,
-                                use_llm=True,
-                                math_verification=new_mv,
-                            )
+                            try:
+                                new_res = self.reasoning_agent.grade_question(
+                                    sq_c,
+                                    rq_by_id[q_res_c.question_id],
+                                    run_self_critique=True,
+                                    use_llm=True,
+                                    math_verification=new_mv,
+                                    grading_strictness=strictness,
+                                )
+                            except TypeError:
+                                new_res = self.reasoning_agent.grade_question(
+                                    sq_c,
+                                    rq_by_id[q_res_c.question_id],
+                                    run_self_critique=True,
+                                    use_llm=True,
+                                    math_verification=new_mv,
+                                )
                         else:
-                            _, new_res = self.reasoning_agent.grade_auto_rubric(
-                                sq_c,
-                                math_verification=new_mv,
-                            )
+                            try:
+                                _, new_res = self.reasoning_agent.grade_auto_rubric(
+                                    sq_c,
+                                    math_verification=new_mv,
+                                    grading_strictness=strictness,
+                                )
+                            except TypeError:
+                                _, new_res = self.reasoning_agent.grade_auto_rubric(
+                                    sq_c,
+                                    math_verification=new_mv,
+                                )
                         new_res.question_id = q_res_c.question_id
+                        if q_res_c.geometry_diagram is not None and new_res.geometry_diagram is None:
+                            new_res.geometry_diagram = q_res_c.geometry_diagram
                         record.question_results[q_idx_c] = fit_result_to_max(new_res, old_max)
                         pass2_changed = True
 

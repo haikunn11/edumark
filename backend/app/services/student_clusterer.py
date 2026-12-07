@@ -39,6 +39,7 @@ from backend.app.services.agent1_ocr import (
 from backend.app.services.agent2_grader import (
     build_concise_overall_comment,
     fit_result_to_max,
+    normalize_grading_strictness,
     reasoning_agent,
 )
 from backend.app.services.batch import export_to_excel
@@ -226,6 +227,7 @@ def grade_smart_folder_multistudent(
     persist: bool = True,
     progress_callback: Callable[[str, int, str, int | None, int | None], None] | None = None,
     cancel_event=None,
+    grading_strictness: str = "lenient",
 ) -> SmartFolderBatchResult:
     """
     Chế độ Thông Minh (v0.3.0 / v1.3.0 Stateless / v1.3.1 Progress):
@@ -239,6 +241,7 @@ def grade_smart_folder_multistudent(
     if not files_data:
         raise ValueError("Danh sách ảnh trong folder không được rỗng.")
 
+    strictness = normalize_grading_strictness(grading_strictness)
     total_pages = len(files_data)
 
     def _report(stage: str, pct: int, detail: str, done_pages: int | None = None) -> None:
@@ -474,9 +477,24 @@ def grade_smart_folder_multistudent(
         exam_title = rubric.title
         is_fixed_rubric = rubric.exam_id != "AUTO" and bool(rubric.questions)
         if not is_fixed_rubric:
-            exam_title, q_results = reasoning_agent.grade_auto_rubric_multi(reassembled_qs, mv_map=mv_map)
+            try:
+                exam_title, q_results = reasoning_agent.grade_auto_rubric_multi(
+                    reassembled_qs,
+                    mv_map=mv_map,
+                    grading_strictness=strictness,
+                )
+            except TypeError:
+                exam_title, q_results = reasoning_agent.grade_auto_rubric_multi(reassembled_qs, mv_map=mv_map)
         else:
-            q_results, matched_rubric_map = reasoning_agent.grade_with_exam_rubric(reassembled_qs, rubric, mv_map=mv_map)
+            try:
+                q_results, matched_rubric_map = reasoning_agent.grade_with_exam_rubric(
+                    reassembled_qs,
+                    rubric,
+                    mv_map=mv_map,
+                    grading_strictness=strictness,
+                )
+            except TypeError:
+                q_results, matched_rubric_map = reasoning_agent.grade_with_exam_rubric(reassembled_qs, rubric, mv_map=mv_map)
 
         # Lưu usage lần chấm đầu (ưu tiên AIRequestContext chống race condition)
         g_usage_first = (
@@ -565,11 +583,32 @@ def grade_smart_folder_multistudent(
                             mv_map[sq.question_id] = new_mv
                             reasoning_agent.reset_last_usage()
                             if is_fixed_rubric and q_res.question_id in rq_by_id:
-                                q_results[q_idx] = reasoning_agent.grade_question(
-                                    sq, rq_by_id[q_res.question_id], run_self_critique=True, use_llm=True, math_verification=new_mv
-                                )
+                                try:
+                                    q_results[q_idx] = reasoning_agent.grade_question(
+                                        sq,
+                                        rq_by_id[q_res.question_id],
+                                        run_self_critique=True,
+                                        use_llm=True,
+                                        math_verification=new_mv,
+                                        grading_strictness=strictness,
+                                    )
+                                except TypeError:
+                                    q_results[q_idx] = reasoning_agent.grade_question(
+                                        sq,
+                                        rq_by_id[q_res.question_id],
+                                        run_self_critique=True,
+                                        use_llm=True,
+                                        math_verification=new_mv,
+                                    )
                             else:
-                                _, new_res = reasoning_agent.grade_auto_rubric(sq, math_verification=new_mv)
+                                try:
+                                    _, new_res = reasoning_agent.grade_auto_rubric(
+                                        sq,
+                                        math_verification=new_mv,
+                                        grading_strictness=strictness,
+                                    )
+                                except TypeError:
+                                    _, new_res = reasoning_agent.grade_auto_rubric(sq, math_verification=new_mv)
                                 new_res.question_id = q_res.question_id
                                 q_results[q_idx] = fit_result_to_max(new_res, q_res.total_points or q_res.max_score or None)
                             rr_g = (
@@ -678,6 +717,7 @@ def grade_smart_folder_multistudent(
             ai_total_score=ai_score,
             total_points=max_pts,
             final_score=ai_score,
+            grading_strictness=strictness,
             overall_comment=overall_cmt,
             needs_teacher_review=needs_rev,
             created_at=datetime.now(timezone.utc).isoformat(),

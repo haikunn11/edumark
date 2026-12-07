@@ -329,9 +329,34 @@
     return (await reqToPromise(tx.objectStore('exams').get(examId))) || null;
   }
 
+  async function getSubmissionThumbBlob(submissionId, pageNo) {
+    const rows = await getSubmissionThumbRows(submissionId);
+    if (!rows.length) return null;
+    const targetNo = Number(pageNo) || 1;
+    const matched = rows.find((r) => Number(r.page_no) === targetNo) || rows[0];
+    const buf = ensureArrayBuffer(matched && matched.buffer);
+    if (!buf || !buf.byteLength) return null;
+    return {
+      blob: new Blob([buf], { type: (matched && matched.mime) || 'image/jpeg' }),
+      page_no: Number(matched.page_no) || 1,
+      source_file: (matched && matched.source_file) || `p${String(targetNo).padStart(2, '0')}.jpg`,
+      mime: (matched && matched.mime) || 'image/jpeg',
+    };
+  }
+
   async function saveExam(examObj) {
     if (!examObj || !examObj.exam_id) throw new Error('exam_id is required');
     const copy = cloneData(examObj);
+    copy.exam_title = copy.exam_title || copy.title || copy.exam_id;
+    copy.title = copy.title || copy.exam_title || copy.exam_id;
+    copy.source_mode = copy.source_mode || 'manual';
+    if (Array.isArray(copy.questions)) {
+      copy.questions = copy.questions.map((q) => Object.assign({
+        difficulty_level: 'basic',
+        reference_solution: '',
+        hint_steps: [],
+      }, q || {}));
+    }
     copy.updated_at = nowIso();
     const db = await openDb();
     if (!db) {
@@ -1242,6 +1267,7 @@
     updateSubmission,
     deleteSubmission,
     getSubmissionThumbUrls,
+    getSubmissionThumbBlob,
     revokeThumbUrls,
     stagePendingJobThumbs,
     getPendingJobThumbs,

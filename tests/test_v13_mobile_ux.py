@@ -173,25 +173,27 @@ def test_v13_m03_ux_tabs_name_multipage_access_key_and_oauth():
 
 
 # ==============================================================================
-# V13-M04: Service Worker v1.3.2 & APK Launcher v1.3.2 Contracts
+# V13-M04: Service Worker v1.4.0 & APK Launcher v1.4.0 Contracts
 # ==============================================================================
 def test_v13_m04_service_worker_and_apk_launcher_contracts():
     sw_text = client.get("/static/sw.js").text
+    assert "edumark-pwa-v1.4.0" in sw_text
     assert "edumark-pwa-v1.3.2" in sw_text
     assert "edumark-pwa-v1.3.1" in sw_text
     assert "edumark-pwa-v1.3.0" in sw_text
     assert "edumark-pwa-v0.7.0" in sw_text
     assert "edumark-pwa-v1.2.0" in sw_text
     assert "/static/local-store.js" in sw_text
+    assert "/static/geometry-renderer.js" in sw_text
     assert "/static/theme.css" in sw_text
     assert "/static/theme.js" in sw_text
     assert "cache: 'reload'" in sw_text
 
     pkg = json.loads(_read_text(os.path.join(MOBILE_APP_DIR, "package.json")))
-    assert pkg["version"] == "1.3.2"
+    assert pkg["version"] == "1.4.0"
 
     apk_html = _read_text(os.path.join(MOBILE_APP_DIR, "www", "index.html"))
-    assert "v1.3.2" in apk_html
+    assert "v1.4.0" in apk_html
     assert "/api/v1/access/check?register=false" in apk_html
     assert "Mã do Quản trị viên cấp để bảo vệ server AI chung" in apk_html
 
@@ -655,7 +657,7 @@ def test_v13_m08_v131_async_progress_eta_and_openrouter_presets():
     html = client.get("/app").text
 
     # Vision model default upgraded to gemini-3-flash-preview
-    assert "v1.3.2" in html
+    assert "v1.4.0" in html
     assert "vision_model: 'gemini-3-flash-preview'" in html
 
     # 2-phase async grading endpoints & XHR upload progress + job lifecycle

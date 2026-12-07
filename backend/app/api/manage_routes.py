@@ -16,6 +16,7 @@ from backend.app.api.routes import (
     _validate_safe_id,
 )
 from backend.app.core.config import _DATA_DIR, settings
+from backend.app.core.crypto import is_db_encryption_enabled
 from backend.app.core.database import db
 from backend.app.models.schemas import SubmissionGradingRecord, SubmissionStatus
 from backend.app.services.access_control import (
@@ -299,6 +300,8 @@ def get_admin_overview(
         "settings": sec,
         "security_settings": sec,
         "recent_logs": recent_logs,
+        "db_backend": db.backend,
+        "secrets_encrypted_at_rest": is_db_encryption_enabled(),
     }
 
 
@@ -886,9 +889,10 @@ def crud_delete_gradebook(
     if file_path and file_path.lower().endswith(".xlsx") and os.path.isfile(file_path):
         allowed_roots = [
             os.path.abspath(_DATA_DIR),
+            os.path.abspath(settings.DATA_DIR),
             os.path.dirname(os.path.abspath(settings.UPLOAD_DIR)),
         ]
-        if db.db_path != ":memory:":
+        if not db.is_postgres and db.db_path != ":memory:":
             allowed_roots.append(os.path.dirname(os.path.abspath(db.db_path)))
         if any(_is_subpath(file_path, root) for root in allowed_roots):
             try:

@@ -351,6 +351,7 @@
   function isPersonalAIRoute(apiPath) {
     if (!apiPath) return false;
     return apiPath.indexOf('/api/v1/submissions/grade') === 0 ||
+      apiPath.indexOf('/api/v1/submissions/reconstruct-geometry') === 0 ||
       apiPath.indexOf('/api/v1/exams/generate-') === 0;
   }
 

@@ -55,20 +55,21 @@ def _snapshot_sqlite_counts() -> dict[str, int]:
     tables = (
         "exams",
         "submissions",
+        "batch_jobs",
         "gradebooks",
         "provider_accounts",
-        "provider_auth_events",
+        "provider_auth_logs",
+        "oauth_states",
+        "ip_rules",
         "access_keys",
-        "device_records",
+        "registered_devices",
         "access_audit_logs",
     )
     out: dict[str, int] = {}
-    with sqlite3.connect(db.db_path) as conn:
+    with db._connect() as conn:
         for t in tables:
-            try:
-                out[t] = int(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
-            except sqlite3.OperationalError:
-                out[t] = -1
+            row = conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()
+            out[t] = int(row["c"]) if row else 0
     return out
 
 
@@ -105,9 +106,9 @@ def _clean_v131_state(monkeypatch):
 # 1. Version, Vision Model Defaults, Timeout 65s vs 45s Default & Fallback Order
 # ==============================================================================
 def test_v131_01_vision_defaults_timeout_fallback_and_prompt_rules(monkeypatch):
-    assert settings.VERSION == "1.3.2"
+    assert settings.VERSION == "1.4.0"
     assert provider_auth.PROVIDER_PRESETS["gemini"]["default_vision_model"] == "gemini-3-flash-preview"
-    assert client.get("/health").json()["version"] == "1.3.2"
+    assert client.get("/health").json()["version"] == "1.4.0"
 
     # Prompt tăng cường chống ảo giác, đọc 2 cột tách biệt, và bỏ hình/lời giải ghi "Bỏ"
     assert "2 CỘT" in FULL_PAGE_HANDWRITING_OCR_PROMPT.upper()

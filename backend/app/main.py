@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import os
 import traceback
 from urllib.parse import unquote
@@ -15,10 +16,20 @@ from backend.app.services.access_control import evaluate_access
 from backend.app.services.app_distributor import ICON_SIZES, ensure_pwa_icons
 from backend.app.services.provider_auth import _redact_secret, sync_active_provider_to_runtime
 
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        db.close()
+
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     description="Backbone API phục vụ Hệ thống Chấm bài Tự luận Viết tay Thông minh EduMark AI",
+    lifespan=_lifespan,
 )
 
 static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -184,13 +195,17 @@ def serve_root_service_worker() -> FileResponse:
 
 
 @app.get("/health")
-def root_health() -> dict:
-    return {
-        "status": "ok",
-        "service": "EduMark AI",
-        "version": settings.VERSION,
-        "db_ok": db.ping(),
-    }
+def root_health():
+    db_ok = db.ping()
+    return JSONResponse(
+        status_code=200 if db_ok else 503,
+        content={
+            "status": "ok" if db_ok else "degraded",
+            "service": "EduMark AI",
+            "version": settings.VERSION,
+            "db_ok": db_ok,
+        },
+    )
 
 
 @app.get("/")

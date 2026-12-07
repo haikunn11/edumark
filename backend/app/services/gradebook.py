@@ -12,6 +12,7 @@ import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from backend.app.core.config import settings
 from backend.app.core.database import db
 from backend.app.models.schemas import SubmissionGradingRecord
 from backend.app.services.folder_reassembler import normalize_question_id
@@ -42,9 +43,9 @@ def _safe_name_token_match(norm_target: str, norm_cell: str) -> bool:
 
 
 def _gradebooks_dir() -> str:
-    """Lưu file Excel bảng điểm cùng thư mục gốc của db.db_path (tự cô lập trong pytest!)."""
-    if db.db_path == ":memory:":
-        base = os.path.abspath("backend/data")
+    """Lưu file Excel bảng điểm cùng thư mục gốc của dữ liệu (tự cô lập trong pytest!)."""
+    if db.is_postgres or db.db_path == ":memory:":
+        base = os.path.abspath(settings.DATA_DIR)
     else:
         base = os.path.dirname(os.path.abspath(db.db_path))
     path = os.path.join(base, "gradebooks")

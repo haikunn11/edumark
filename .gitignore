@@ -11,6 +11,8 @@ __pycache__/
 *.db-shm
 backend/data/uploads/
 backend/data/outputs/
+backend/data/pgdata/
+backend/data/gradebooks/
 .DS_Store
 .idea/
 .vscode/

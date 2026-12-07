@@ -283,8 +283,98 @@ _SCIENTIFIC_TONE_AND_LATEX_RULES = """QUY TẮC VĂN PHONG KHOA HỌC & CHUẨN 
   + Nếu đúng trọn vẹn: nêu ngắn gọn, trung tính đúng thao tác và kết quả đạt được (vd: "Đúng thứ tự phép tính, quy đồng và rút gọn chuẩn xác ra $\\frac{1}{12}$.").
   + Nếu có lỗi sai hoặc thiếu sót: trình bày trực diện theo cấu trúc khoa học: `Đạt: ... | Lỗi sai: chỉ rõ dòng và bản chất sai toán học | Khắc phục: hướng sửa trực tiếp`.
 - CHUẨN LATEX TUYỆT ĐỐI (KHÔNG VIẾT THÔ ASCII):
-  + MỌI phân số, căn thức, lũy thừa, trị tuyệt đối, tập hợp, góc, tam giác, quan hệ song song/vuông góc trong `teacher_summary_comment`, `criteria_evaluations[].name` và `criteria_evaluations[].feedback` BẮT BUỘC viết bằng LaTeX chuẩn đặt trong `$...$` (vd: `$\\frac{a}{b}$`, `$\\sqrt{2}$`, `$\\sqrt{\\frac{4}{25}}$`, `$\\left(\\frac{-1}{3}\\right)^2$`, `$\\triangle AMB = \\triangle DMC$`, `$\\widehat{BMA}$`, `$AB \\parallel DC$`, `$\\Rightarrow$`, `$\\le$`, `$\\ge$`, `$\\neq$`, `$\\in$`, `$\\cdot$`).
+  + MỌI phân số, căn thức, lũy thừa, trị tuyệt đối, tập hợp, góc, tam giác, quan hệ song song/vuông góc trong `teacher_summary_comment`, `criteria_evaluations[].name`, `criteria_evaluations[].feedback`, `hint_steps`, và `suggested_solution` BẮT BUỘC viết bằng LaTeX chuẩn đặt trong `$...$` (vd: `$\\frac{a}{b}$`, `$\\sqrt{2}$`, `$\\sqrt{\\frac{4}{25}}$`, `$\\left(\\frac{-1}{3}\\right)^2$`, `$\\triangle AMB = \\triangle DMC$`, `$\\widehat{BMA}$`, `$AB \\parallel DC$`, `$\\Rightarrow$`, `$\\le$`, `$\\ge$`, `$\\neq$`, `$\\in$`, `$\\cdot$`).
   + TUYỆT ĐỐI KHÔNG viết thô kiểu `a/b`, `-13/60`, `sqrt(2)`, `sqrt(4/25)`, `=>`, `//`, `!=`!"""
+
+_HINTS_AND_SOLUTIONS_RULES = """QUY TẮC ĐỘ KHÓ, GỢI Ý & HƯỚNG DẪN GIẢI (CHỐNG PHÌNH TOKEN):
+- Gắn `"difficulty_level"`: `"basic"` (tính toán/1-2 bước cơ bản), `"medium"` (vận dụng chuẩn nhiều bước/hình học thông thường), hoặc `"advanced"` (bài nâng cao/chứng minh khó/bất đẳng thức/tìm tham số/vẽ thêm đường phụ).
+- Gắn `"is_unsolved": true` nếu học sinh bỏ trống hoặc không có bước giải toán hợp lệ nào, ngược lại `false`.
+- **CHỈ SINH `hint_steps` (2-4 gạch đầu dòng ngắn gọn) VÀ `suggested_solution` (lời giải chuẩn súc tích <= 6 dòng, dùng LaTeX `$...$`, văn phong khoa học không nịnh nọt) KHI:** `suggested_score < total_points` HOẶC `is_unsolved == true` HOẶC `difficulty_level == "advanced"`.
+- **BẮT BUỘC ĐỂ RỖNG (`"hint_steps": []`, `"suggested_solution": ""`)** đối với các câu `basic` hoặc `medium` đã đạt trọn điểm (`suggested_score >= total_points`) để giữ JSON gọn nhẹ."""
+
+_VALID_GRADING_STRICTNESS = frozenset({"lenient", "standard", "strict"})
+
+
+def normalize_grading_strictness(raw: str | None) -> str:
+    """Chuẩn hóa mức độ chặt khi chấm bài: `lenient` (mặc định) | `standard` | `strict`."""
+    val = str(raw or "").strip().lower()
+    if val in _VALID_GRADING_STRICTNESS:
+        return val
+    return "lenient"
+
+
+def _build_strictness_policy(strictness: str) -> str:
+    mode = normalize_grading_strictness(strictness)
+    if mode == "strict":
+        return (
+            "CHÍNH SÁCH ĐỘ CHẶT CHẤM BÀI — CHẶT / THI HỌC SINH GIỎI (`strict`):\n"
+            "- Chấm nghiêm ngặt từng tiêu chí và lập luận toán học theo chuẩn đề thi chuyên/HSG (bội số `0.25đ`).\n"
+            "- Trừ trọn điểm tiêu chí tương ứng nếu nhảy bước chứng minh quan trọng, thiếu ĐKXĐ/đối chiếu nghiệm, "
+            "hoặc mắc lỗi bản chất/ký hiệu như giá trị tuyệt đối bằng số âm (`|A| = -k`, quên `|A| \\ge 0`).\n"
+            "- Error Propagation: bảo lưu đúng 50% điểm phương pháp cho các bước sau nếu chỉ sai tính toán thuần túy.\n"
+            '- Bỏ qua hoàn toàn mọi hình vẽ, nháp hoặc đoạn lời giải bị học sinh gạch xóa hoặc ghi chữ `"Bỏ"` / `"Gạch bỏ"`.'
+        )
+    if mode == "standard":
+        return (
+            "CHÍNH SÁCH ĐỘ CHẶT CHẤM BÀI — CHUẨN MỰC (`standard`):\n"
+            "- Chấm cân bằng theo từng bước trong biểu điểm (bội số `0.25đ`).\n"
+            "- Thiếu ĐKXĐ/đối chiếu nghiệm hoặc lỗi ký hiệu/khái niệm như viết `|A| = -k` (vd `|x + 1/3| = 1/4 hoặc -1/4`): "
+            "trừ hợp lý `0.25đ` đến `0.5đ` theo mức độ ảnh hưởng đến kết quả.\n"
+            "- Cách giải khác hợp lệ ra đúng kết quả được trọn điểm; Error Propagation bảo lưu 50% điểm phương pháp.\n"
+            '- Bỏ qua hoàn toàn mọi hình vẽ, nháp hoặc đoạn lời giải bị học sinh gạch xóa hoặc ghi chữ `"Bỏ"` / `"Gạch bỏ"`.'
+        )
+    return (
+        "CHÍNH SÁCH ĐỘ CHẶT CHẤM BÀI — THOÁNG / THỰC TẾ GIÁO VIÊN (`lenient`, mặc định):\n"
+        "- Chấm sát thực tế giáo viên Việt Nam: ưu tiên ĐÚNG PHƯƠNG PHÁP và BẢN CHẤT TOÁN HỌC (bội số `0.25đ`).\n"
+        "- KHÔNG trừ nặng tay vì lỗi ký hiệu trình bày nhỏ, gộp bước tính nhẩm hiển nhiên, hoặc cách giải khác hợp lệ ra đúng đáp số.\n"
+        "- Ví dụ: nếu học sinh viết tắt kiểu `|A| = -k` (vd `|x + 1/3| = 1/4 hoặc -1/4`) nhưng sau đó tách và giải đúng cả 2 trường hợp TH1 & TH2 "
+        "-> chỉ nhắc nhẹ hoặc trừ tối đa `0.25đ`, TUYỆT ĐỐI KHÔNG trừ 50% điểm câu.\n"
+        "- Error Propagation: nếu bước trước sai số học nhẹ nhưng các bước sau giữ đúng phương pháp -> bảo lưu 50% đến 75% điểm phương pháp.\n"
+        '- Bỏ qua hoàn toàn mọi hình vẽ, nháp hoặc đoạn lời giải bị học sinh gạch xóa hoặc ghi chữ `"Bỏ"` / `"Gạch bỏ"`.'
+    )
+
+
+def _extract_hints_and_solution(
+    data: dict,
+    earned: float,
+    max_pts: float,
+    fallback_rubric: QuestionRubric | None = None,
+) -> tuple[str, bool, list[str], str]:
+    """Trích xuất & chuẩn hóa LaTeX cho `difficulty_level`, `is_unsolved`, `hint_steps`, `suggested_solution` kèm chống phình token."""
+    raw_diff = str(data.get("difficulty_level") or "").strip().lower()
+    if raw_diff not in ("basic", "medium", "advanced"):
+        rb_diff = str(getattr(fallback_rubric, "difficulty_level", "basic") or "basic").strip().lower()
+        diff = rb_diff if rb_diff in ("basic", "medium", "advanced") else "basic"
+    else:
+        diff = raw_diff
+
+    is_unsolved = bool(data.get("is_unsolved", False))
+    solved_full = bool(max_pts > 0 and earned >= max_pts - _SCORE_EPS and not is_unsolved)
+
+    # Chống phình: câu basic/medium đạt trọn điểm -> luôn để rỗng hint_steps & suggested_solution
+    if solved_full and diff != "advanced":
+        return diff, False, [], ""
+
+    raw_hints = data.get("hint_steps")
+    hints: list[str] = []
+    if isinstance(raw_hints, list):
+        for h in raw_hints[:6]:
+            hs = str(h or "").strip()
+            if hs:
+                hints.append(format_scientific_math_latex(hs))
+    elif isinstance(raw_hints, str) and raw_hints.strip():
+        hints.append(format_scientific_math_latex(raw_hints.strip()))
+
+    sol = format_scientific_math_latex(str(data.get("suggested_solution") or "").strip())
+
+    # Fallback 0-token từ QuestionRubric khi bài sai/chưa làm/nâng cao mà LLM bỏ trống gợi ý
+    if fallback_rubric is not None and (not solved_full or diff == "advanced"):
+        if not hints and getattr(fallback_rubric, "hint_steps", None):
+            hints = [format_scientific_math_latex(str(h).strip()) for h in fallback_rubric.hint_steps[:6] if str(h or "").strip()]
+        if not sol and getattr(fallback_rubric, "reference_solution", ""):
+            sol = format_scientific_math_latex(str(fallback_rubric.reference_solution).strip())
+
+    return diff, is_unsolved, hints, sol
 
 
 def _replace_balanced_ascii_sqrt(s: str, inner_transform=None, wrap_dollar: bool = False) -> str:
@@ -912,13 +1002,19 @@ class ReasoningGradingAgent:
         run_self_critique: bool = True,
         use_llm: bool = False,
         math_verification: MathVerificationSummary | None = None,
+        grading_strictness: str = "lenient",
     ) -> QuestionGradingResult:
         """
         Chấm chi tiết 1 câu hỏi theo Barem tiêu chí.
         Hỗ trợ chế độ AUTO (Zero-Shot), Rule-based tất định (kèm SymPy), và LLM (OpenAI/Gemini).
         """
+        strictness = normalize_grading_strictness(grading_strictness)
         if rubric.question_id == "AUTO" or not rubric.criteria or rubric.question_text == "AUTO":
-            _, auto_res = self.grade_auto_rubric(question, math_verification=math_verification)
+            _, auto_res = self.grade_auto_rubric(
+                question,
+                math_verification=math_verification,
+                grading_strictness=strictness,
+            )
             return auto_res
 
         has_standard_rules = any(
@@ -934,12 +1030,22 @@ class ReasoningGradingAgent:
             provider = self._active_provider()
             if provider == "openai":
                 try:
-                    return self._call_openai_reasoning_grader(question, rubric, math_verification)
+                    return self._call_openai_reasoning_grader(
+                        question,
+                        rubric,
+                        math_verification,
+                        grading_strictness=strictness,
+                    )
                 except Exception as e:
                     print(f"[Agent 2 Warning] OpenAI Reasoning failed: {_redact_secret(str(e), rt.get('secret', ''))}. Falling back to Rule Engine.")
             elif provider == "gemini":
                 try:
-                    return self._call_gemini_reasoning_grader(question, rubric, math_verification)
+                    return self._call_gemini_reasoning_grader(
+                        question,
+                        rubric,
+                        math_verification,
+                        grading_strictness=strictness,
+                    )
                 except Exception as e:
                     print(f"[Agent 2 Warning] Gemini Reasoning failed: {_redact_secret(str(e), rt.get('secret', ''))}. Falling back to Rule Engine.")
 
@@ -998,9 +1104,12 @@ class ReasoningGradingAgent:
         mv_map: dict[str, MathVerificationSummary] | None = None,
         target_total_points: float = 10.0,
         enforce_exact_scale: bool = False,
+        grading_strictness: str = "lenient",
     ) -> tuple[str, list[QuestionGradingResult]]:
         from backend.app.services.folder_reassembler import normalize_question_id
 
+        strictness = normalize_grading_strictness(grading_strictness)
+        strictness_policy = _build_strictness_policy(strictness)
         provider = self._active_provider()
         blocks: list[str] = []
         for q in questions:
@@ -1026,9 +1135,11 @@ Dưới đây là toàn bộ bài làm của 1 học sinh đã được hệ th�
 NHIỆM VỤ:
 1. Chấm ĐỘC LẬP TỪNG CÂU HỎI đúng theo `question_id` đã liệt kê ở trên (KHÔNG gộp câu, KHÔNG bỏ sót BẤT KỲ câu nào trong {len(questions)} câu).
 2. {scale_rule} BẮT BUỘC chia mọi mức điểm câu và điểm tiêu chí theo bội số đẹp `0.25đ` (`0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0...`) theo chuẩn chấm thi Việt Nam; TUYỆT ĐỐI KHÔNG dùng số lẻ như `0.33`, `0.67`, `1.43`.
-3. Đối chiếu với kết quả kiểm chứng SymPy cho từng câu. Nếu có bước tính sai, chỉ rõ dòng sai và áp dụng Error Propagation (bảo lưu 50% điểm phương pháp các bước sau).
-4. PHÁT HIỆN & TRỪ ĐIỂM NGHIÊM LỖI KHÁI NIỆM TOÁN HỌC CƠ BẢN: đặc biệt bắt buộc trừ điểm khi học sinh viết giá trị tuyệt đối bằng số âm (`|A| = -k` với `k > 0`, vd `|x + 1/3| = 1/4 hoặc -1/4`, quên tính chất `|A| \\ge 0`) hoặc căn bậc hai số âm — KHÔNG được cho trọn điểm nếu sai bản chất!
-5. BỎ QUA hoàn toàn mọi hình vẽ, nháp hoặc đoạn lời giải bị học sinh gạch bỏ hoặc ghi chữ `"Bỏ"` / `"Gạch bỏ"`.
+3. Đối chiếu với kết quả kiểm chứng SymPy cho từng câu; chỉ rõ dòng sai (nếu có) và áp dụng Error Propagation theo chính sách độ chặt bên dưới.
+
+{strictness_policy}
+
+{_HINTS_AND_SOLUTIONS_RULES}
 
 {_SCIENTIFIC_TONE_AND_LATEX_RULES}
 
@@ -1041,6 +1152,10 @@ TRẢ VỀ JSON HỢP LỆ:
       "question_id": "Câu 1",
       "total_points": 3.0,
       "suggested_score": 2.5,
+      "difficulty_level": "medium",
+      "is_unsolved": false,
+      "hint_steps": ["<Chỉ điền khi sai/chưa làm/nâng cao; để [] nếu câu cơ bản-trung bình đã đạt trọn điểm>"],
+      "suggested_solution": "<Chỉ điền khi sai/chưa làm/nâng cao; để rỗng nếu câu cơ bản-trung bình đã đạt trọn điểm>",
       "error_propagation_detected": false,
       "affected_steps": [],
       "confidence": 0.95,
@@ -1136,7 +1251,14 @@ TRẢ VỀ JSON HỢP LỆ:
             for mq, expected_q_max in zip(missing_qs, missing_budgets):
                 q_mv = mv_map.get(mq.question_id) if mv_map else None
                 try:
-                    _, follow_res = self.grade_auto_rubric(mq, math_verification=q_mv)
+                    try:
+                        _, follow_res = self.grade_auto_rubric(
+                            mq,
+                            math_verification=q_mv,
+                            grading_strictness=strictness,
+                        )
+                    except TypeError:
+                        _, follow_res = self.grade_auto_rubric(mq, math_verification=q_mv)
                 except Exception:
                     c1_max, c2_max = _allocate_quarter_points([0.7, 0.3], expected_q_max)
                     fallback_rubric = QuestionRubric(
@@ -1167,6 +1289,7 @@ TRẢ VỀ JSON HỢP LỆ:
         questions: list[ExtractedQuestion],
         mv_map: dict[str, MathVerificationSummary] | None = None,
         target_total_points: float = 10.0,
+        grading_strictness: str = "lenient",
     ) -> tuple[str, list[QuestionGradingResult]]:
         """
         Chấm TRỌN BỘ bài làm gồm nhiều câu hỏi:
@@ -1174,11 +1297,19 @@ TRẢ VỀ JSON HỢP LỆ:
         - `> 12` câu: chia chunk `<= 8` câu với `chunk_max` theo bội số đẹp `0.25đ` sao cho tổng thang điểm bằng CHÍNH XÁC `10.0`.
         - Mọi câu bị LLM bỏ sót đều được chấm bổ sung và quy đổi qua `fit_result_to_max`.
         """
+        strictness = normalize_grading_strictness(grading_strictness)
         if not questions:
             return "Bài thi trống", []
         if len(questions) == 1:
             mv = mv_map.get(questions[0].question_id) if mv_map else None
-            title, single_res = self.grade_auto_rubric(questions[0], math_verification=mv)
+            try:
+                title, single_res = self.grade_auto_rubric(
+                    questions[0],
+                    math_verification=mv,
+                    grading_strictness=strictness,
+                )
+            except TypeError:
+                title, single_res = self.grade_auto_rubric(questions[0], math_verification=mv)
             return title, [single_res]
 
         provider = self._active_provider()
@@ -1207,6 +1338,7 @@ TRẢ VỀ JSON HỢP LỆ:
                 mv_map=mv_map,
                 target_total_points=target_total_points,
                 enforce_exact_scale=False,
+                grading_strictness=strictness,
             )
 
         # > 12 câu: chia nhóm <= 8 câu với tổng chunk_max theo bội số 0.25đ bằng chính xác target_total_points (10.0)
@@ -1221,6 +1353,7 @@ TRẢ VỀ JSON HỢP LỆ:
                 mv_map=mv_map,
                 target_total_points=chunk_max,
                 enforce_exact_scale=True,
+                grading_strictness=strictness,
             )
             if not detected_title and c_title:
                 detected_title = c_title
@@ -1237,17 +1370,43 @@ TRẢ VỀ JSON HỢP LỆ:
         student_qs: list[ExtractedQuestion],
         exam_rubric: ExamRubric,
         mv_map: dict[str, MathVerificationSummary] | None = None,
+        grading_strictness: str = "lenient",
     ) -> tuple[list[QuestionGradingResult], dict[str, ExtractedQuestion]]:
         """
         Chấm toàn bộ bài làm của 1 học sinh theo ĐÚNG 1 Biểu điểm chuẩn cố định (`exam_rubric`).
         - Khớp thông minh câu viết tắt (`a, b, c` -> `Câu 2a, 2b, 2c`).
-        - Câu học sinh không làm -> 0.0 / max_score (chống chấm phồng thang điểm 10!).
-        - Hỗ trợ chunk `<= 6` khi `> 8` câu đã làm & tự bù câu bị LLM bỏ sót.
+        - Câu học sinh không làm -> 0.0 / max_score (chống chấm phồng thang điểm 10!) và tự động hiển thị
+          `reference_solution` + `hint_steps` từ barem ở chi phí 0 token!
+        - Hỗ trợ chunk `<= 8` khi `> 12` câu đã làm & tự bù câu bị LLM bỏ sót.
         """
         from backend.app.services.folder_reassembler import normalize_question_id
 
+        strictness = normalize_grading_strictness(grading_strictness)
+        strictness_policy = _build_strictness_policy(strictness)
         matched_map = match_student_questions_to_rubric(student_qs, exam_rubric.questions)
         provider = self._active_provider()
+
+        def _make_unsolved_rubric_result(rq_item: QuestionRubric) -> QuestionGradingResult:
+            r_hints = [
+                format_scientific_math_latex(str(h).strip())
+                for h in (rq_item.hint_steps or [])[:6]
+                if str(h or "").strip()
+            ]
+            r_sol = format_scientific_math_latex(str(rq_item.reference_solution or "").strip())
+            return QuestionGradingResult(
+                question_id=rq_item.question_id,
+                suggested_score=0.0,
+                earned_points=0.0,
+                max_score=rq_item.max_score,
+                total_points=rq_item.total_points or rq_item.max_score,
+                confidence=1.0,
+                confidence_level="green",
+                teacher_summary_comment="Học sinh chưa làm câu này (không tìm thấy trong bài nộp).",
+                difficulty_level=rq_item.difficulty_level if rq_item.difficulty_level in ("basic", "medium", "advanced") else "basic",
+                is_unsolved=True,
+                hint_steps=r_hints,
+                suggested_solution=r_sol,
+            )
 
         attempted_pairs: list[tuple[QuestionRubric, ExtractedQuestion]] = []
         for rq in exam_rubric.questions:
@@ -1260,18 +1419,7 @@ TRẢ VỀ JSON HỢP LỆ:
             for rq in exam_rubric.questions:
                 sq = matched_map.get(rq.question_id)
                 if not sq or not _active_lines_of(sq):
-                    results.append(
-                        QuestionGradingResult(
-                            question_id=rq.question_id,
-                            suggested_score=0.0,
-                            earned_points=0.0,
-                            max_score=rq.max_score,
-                            total_points=rq.total_points or rq.max_score,
-                            confidence=1.0,
-                            confidence_level="green",
-                            teacher_summary_comment="Học sinh chưa làm câu này (không tìm thấy trong bài nộp).",
-                        )
-                    )
+                    results.append(_make_unsolved_rubric_result(rq))
                 else:
                     q_mv = mv_map.get(sq.question_id) if mv_map else None
                     res = self._grade_with_rules(sq, rq, run_self_critique=True, math_verification=q_mv)
@@ -1293,6 +1441,11 @@ TRẢ VỀ JSON HỢP LỆ:
                     f"    - [{c.criterion_id}] {c.name} (tối đa {c.max_points or c.max_score}đ): {c.required_logic or c.description}"
                     for c in rq.criteria
                 )
+                ref_sol_txt = (
+                    f"  LỜI GIẢI & ĐÁP ÁN CHUẨN THAM KHẢO:\n    {rq.reference_solution.strip()}\n"
+                    if (rq.reference_solution or "").strip()
+                    else ""
+                )
                 lines_txt = "\n".join(
                     f"    Dòng {l.line_no} [{l.line_type.value}]: {l.raw_text or l.latex}"
                     for l in _active_lines_of(sq)
@@ -1300,8 +1453,9 @@ TRẢ VỀ JSON HỢP LỆ:
                 q_mv = mv_map.get(sq.question_id) if mv_map else None
                 sympy_txt = f"\n    [SymPy kiểm chứng]: {q_mv.summary}" if (q_mv and q_mv.equations_checked > 0) else ""
                 blocks.append(
-                    f"=== {rq.question_id} (Tối đa: {rq.total_points or rq.max_score}đ) ===\n"
+                    f"=== {rq.question_id} (Tối đa: {rq.total_points or rq.max_score}đ | Mức độ: {rq.difficulty_level}) ===\n"
                     f"  ĐỀ BÀI CHUẨN: {rq.question_text}\n"
+                    f"{ref_sol_txt}"
                     f"  BIỂU ĐIỂM & ĐÁP ÁN CHUẨN:\n{crits_txt}\n"
                     f"  BÀI LÀM HỌC SINH (mã gốc: {sq.question_id}):\n{lines_txt}{sympy_txt}"
                 )
@@ -1309,15 +1463,17 @@ TRẢ VỀ JSON HỢP LỆ:
             prompt = f"""Bạn là Giám khảo chấm thi môn Toán THCS/THPT Việt Nam.
 ĐỀ THI CHUẨN: {exam_rubric.title} (Tổng thang điểm cả đề: {exam_rubric.total_points}đ).
 
-Dưới đây là các câu học sinh ĐÃ LÀM kèm Đề bài chuẩn và Biểu điểm chuẩn:
+Dưới đây là các câu học sinh ĐÃ LÀM kèm Đề bài chuẩn, Lời giải chuẩn (nếu có) và Biểu điểm chuẩn:
 {chr(10).join(blocks)}
 
 QUY TẮC CHẤM CHUẨN XÁC TUYỆT ĐỐI:
-1. Chấm CHÍNH XÁC theo `ĐỀ BÀI CHUẨN` và `BIỂU ĐIỂM & ĐÁP ÁN CHUẨN` ở trên (KHÔNG tự bịa đề khác, KHÔNG đổi `max_score` của từng câu, KHÔNG bỏ sót câu nào). Dùng bước điểm đẹp `0.25đ` (`0.25, 0.5, 0.75, 1.0...`) cho từng tiêu chí khi cho điểm từng phần.
+1. Chấm CHÍNH XÁC theo `ĐỀ BÀI CHUẨN`, `LỜI GIẢI & ĐÁP ÁN CHUẨN THAM KHẢO` và `BIỂU ĐIỂM & ĐÁP ÁN CHUẨN` ở trên (KHÔNG tự bịa đề khác, KHÔNG đổi `max_score` của từng câu, KHÔNG bỏ sót câu nào). Dùng bước điểm đẹp `0.25đ` (`0.25, 0.5, 0.75, 1.0...`) cho từng tiêu chí khi cho điểm từng phần.
 2. Giữ NGUYÊN `question_id` đúng như trong Biểu điểm chuẩn.
 3. Học sinh giải bằng cách khác hợp lệ nhưng ra đúng kết quả vẫn được trọn điểm.
-4. Nếu có lỗi tính toán ở bước trước nhưng các bước sau vẫn đúng phương pháp -> bảo lưu 50% điểm phương pháp (`"error_propagation_detected": true`).
-5. PHÁT HIỆN & TRỪ ĐIỂM NGHIÊM LỖI KHÁI NIỆM TOÁN HỌC CƠ BẢN (vd viết giá trị tuyệt đối bằng số âm `|A| = -k` như `|x + 1/3| = 1/4 hoặc -1/4`, quên `|A| \\ge 0`). Bỏ qua hình vẽ hoặc lời giải ghi `"Bỏ"` / gạch xóa.
+
+{strictness_policy}
+
+{_HINTS_AND_SOLUTIONS_RULES}
 
 {_SCIENTIFIC_TONE_AND_LATEX_RULES}
 
@@ -1329,6 +1485,10 @@ TRẢ VỀ JSON HỢP LỆ:
       "question_id": "Câu 2a",
       "total_points": 1.0,
       "suggested_score": 1.0,
+      "difficulty_level": "basic",
+      "is_unsolved": false,
+      "hint_steps": [],
+      "suggested_solution": "",
       "error_propagation_detected": false,
       "affected_steps": [],
       "confidence": 0.96,
@@ -1377,22 +1537,21 @@ TRẢ VỀ JSON HỢP LỆ:
             if rq.question_id in graded_by_qid:
                 final_results.append(graded_by_qid[rq.question_id])
             elif rq.question_id not in matched_map or not _active_lines_of(matched_map[rq.question_id]):
-                final_results.append(
-                    QuestionGradingResult(
-                        question_id=rq.question_id,
-                        suggested_score=0.0,
-                        earned_points=0.0,
-                        max_score=rq.max_score,
-                        total_points=rq.total_points or rq.max_score,
-                        confidence=1.0,
-                        confidence_level="green",
-                        teacher_summary_comment="Học sinh chưa làm câu này (không tìm thấy trong bài nộp).",
-                    )
-                )
+                final_results.append(_make_unsolved_rubric_result(rq))
             else:
                 sq = matched_map[rq.question_id]
                 q_mv = mv_map.get(sq.question_id) if mv_map else None
-                res = self.grade_question(sq, rq, run_self_critique=True, use_llm=True, math_verification=q_mv)
+                try:
+                    res = self.grade_question(
+                        sq,
+                        rq,
+                        run_self_critique=True,
+                        use_llm=True,
+                        math_verification=q_mv,
+                        grading_strictness=strictness,
+                    )
+                except TypeError:
+                    res = self.grade_question(sq, rq, run_self_critique=True, use_llm=True, math_verification=q_mv)
                 res.question_id = rq.question_id
                 final_results.append(fit_result_to_max(res, rq.total_points or rq.max_score))
 
@@ -1402,16 +1561,26 @@ TRẢ VỀ JSON HỢP LỆ:
         self,
         question: ExtractedQuestion | list[ExtractedQuestion],
         math_verification: MathVerificationSummary | None = None,
+        grading_strictness: str = "lenient",
     ) -> tuple[str, QuestionGradingResult]:
         """
         Tự động nhận diện Đề bài từ bài viết tay và chấm linh hoạt (Auto-Rubric Zero-Shot).
         Hỗ trợ đầy đủ cả OpenAI và Google Gemini (theo settings.AI_PROVIDER).
         """
+        strictness = normalize_grading_strictness(grading_strictness)
         provider = self._active_provider()
         if provider == "openai":
-            return self._call_openai_auto_reasoning_grader(question, math_verification)
+            return self._call_openai_auto_reasoning_grader(
+                question,
+                math_verification,
+                grading_strictness=strictness,
+            )
         if provider == "gemini":
-            return self._call_gemini_auto_reasoning_grader(question, math_verification)
+            return self._call_gemini_auto_reasoning_grader(
+                question,
+                math_verification,
+                grading_strictness=strictness,
+            )
 
         # Fallback offline khi chưa cài API key
         primary_q = question[0] if isinstance(question, list) else question
@@ -1433,7 +1602,10 @@ TRẢ VỀ JSON HỢP LỆ:
         self,
         q_list: list[ExtractedQuestion],
         math_verification: MathVerificationSummary | None = None,
+        grading_strictness: str = "lenient",
     ) -> str:
+        strictness = normalize_grading_strictness(grading_strictness)
+        strictness_policy = _build_strictness_policy(strictness)
         solution_lines: list[str] = []
         for q_item in q_list:
             if q_item.question_text:
@@ -1459,9 +1631,12 @@ BÀI LÀM CỦA HỌC SINH (Đã loại bỏ các dòng học sinh gạch bỏ):
 NHIỆM VỤ SƯ PHẠM (ZERO-SHOT PRECISION GRADING):
 1. Tự động nhận diện Đề bài và Khối lớp thực tế từ bài làm của học sinh.
 2. Xây dựng Barem điểm (tổng 10.0đ) DỰA 100% vào bài toán và phương pháp thực tế học sinh trình bày, sử dụng bội số điểm đẹp `0.25đ` (`0.25, 0.5, 0.75, 1.0...`). Không tự bịa cách giải học sinh không viết.
-3. Đối chiếu từng bước tính toán với kết quả kiểm chứng SymPy (nếu có). Nếu phát hiện sai dấu/sai số hoặc sai khái niệm cơ bản (vd giá trị tuyệt đối bằng số âm `|A| = -k`), chỉ rõ dòng đó và trừ đúng điểm bước đó.
-4. CHỈ yêu cầu ĐKXĐ nếu bài toán thực sự có mẫu thức chứa ẩn hoặc căn thức. Bỏ qua hình vẽ hoặc lời giải học sinh ghi `"Bỏ"` / gạch xóa.
-5. ERROR PROPAGATION: Nếu bước trước sai số học nhẹ nhưng các bước sau vẫn dùng đúng phương pháp, bảo lưu 50% điểm phương pháp cho các bước sau và đặt `"error_propagation_detected": true`.
+3. Đối chiếu từng bước tính toán với kết quả kiểm chứng SymPy (nếu có); chỉ rõ dòng sai (nếu có).
+4. CHỈ yêu cầu ĐKXĐ nếu bài toán thực sự có mẫu thức chứa ẩn hoặc căn thức.
+
+{strictness_policy}
+
+{_HINTS_AND_SOLUTIONS_RULES}
 
 {_SCIENTIFIC_TONE_AND_LATEX_RULES}
 
@@ -1471,6 +1646,10 @@ TRẢ VỀ JSON HỢP LỆ:
   "grade_level": "<Khối lớp>",
   "total_points": 10.0,
   "suggested_score": 10.0,
+  "difficulty_level": "medium",
+  "is_unsolved": false,
+  "hint_steps": [],
+  "suggested_solution": "",
   "error_propagation_detected": false,
   "affected_steps": [],
   "confidence": 0.95,
@@ -1566,16 +1745,28 @@ TRẢ VỀ JSON HỢP LỆ:
             ),
         )
         # v0.7.1: điểm câu = Σ tiêu chí (không tin suggested_score tự khai), quy đổi nếu tiêu chí vượt thang câu
-        return exam_title, fit_result_to_max(q_res, total_max)
+        fitted = fit_result_to_max(q_res, total_max)
+        diff, is_unsolved, hints, sol = _extract_hints_and_solution(
+            data,
+            earned=float(fitted.suggested_score or 0.0),
+            max_pts=float(fitted.total_points or fitted.max_score or total_max),
+            fallback_rubric=None,
+        )
+        fitted.difficulty_level = diff
+        fitted.is_unsolved = is_unsolved
+        fitted.hint_steps = hints
+        fitted.suggested_solution = sol
+        return exam_title, fitted
 
     def _call_openai_auto_reasoning_grader(
         self,
         question: ExtractedQuestion | list[ExtractedQuestion],
         math_verification: MathVerificationSummary | None = None,
+        grading_strictness: str = "lenient",
     ) -> tuple[str, QuestionGradingResult]:
         q_list = question if isinstance(question, list) else [question]
         primary_qid = q_list[0].question_id if q_list else "Q1"
-        prompt = self._build_auto_rubric_prompt(q_list, math_verification)
+        prompt = self._build_auto_rubric_prompt(q_list, math_verification, grading_strictness=grading_strictness)
         data = self._call_openai_prompt_json(prompt, timeout=30.0)
         return self._parse_auto_rubric_response(data, primary_qid)
 
@@ -1668,10 +1859,11 @@ TRẢ VỀ JSON HỢP LỆ:
         self,
         question: ExtractedQuestion | list[ExtractedQuestion],
         math_verification: MathVerificationSummary | None = None,
+        grading_strictness: str = "lenient",
     ) -> tuple[str, QuestionGradingResult]:
         q_list = question if isinstance(question, list) else [question]
         primary_qid = q_list[0].question_id if q_list else "Q1"
-        prompt = self._build_auto_rubric_prompt(q_list, math_verification)
+        prompt = self._build_auto_rubric_prompt(q_list, math_verification, grading_strictness=grading_strictness)
         data = self._generate_gemini_json(prompt)
         return self._parse_auto_rubric_response(data, primary_qid)
 
@@ -1680,10 +1872,18 @@ TRẢ VỀ JSON HỢP LỆ:
         question: ExtractedQuestion,
         rubric: QuestionRubric,
         math_verification: MathVerificationSummary | None = None,
+        grading_strictness: str = "lenient",
     ) -> str:
+        strictness = normalize_grading_strictness(grading_strictness)
+        strictness_policy = _build_strictness_policy(strictness)
         criteria_desc = "\n".join(
             f"- Mã {c.criterion_id} ({c.name}): Tối đa {c.max_points or c.max_score}đ. Yêu cầu: {c.required_logic or c.description}"
             for c in rubric.criteria
+        )
+        ref_sol_block = (
+            f"\nLỜI GIẢI & ĐÁP ÁN CHUẨN THAM KHẢO:\n{rubric.reference_solution.strip()}\n"
+            if (rubric.reference_solution or "").strip()
+            else ""
         )
         student_solution = "\n".join(
             f"Trang {l.page_no} - Dòng {l.line_no or l.line_index + 1} [{l.line_type.value}]: {l.raw_text or l.latex or l.raw_latex}"
@@ -1694,7 +1894,7 @@ TRẢ VỀ JSON HỢP LỆ:
             sympy_block = f"\nKIỂM CHỨNG TOÁN HỌC SYMPY:\n- {math_verification.summary}\n"
 
         return f"""Bạn là Giám khảo chấm thi môn Toán THCS/THPT Việt Nam.
-ĐỀ BÀI: {rubric.question_text or 'Giải toán'} (Tổng điểm tối đa: {rubric.total_points or rubric.max_score}đ)
+ĐỀ BÀI: {rubric.question_text or 'Giải toán'} (Tổng điểm tối đa: {rubric.total_points or rubric.max_score}đ | Mức độ: {rubric.difficulty_level}){ref_sol_block}
 BAREM TIÊU CHÍ:
 {criteria_desc}
 
@@ -1703,15 +1903,21 @@ BÀI LÀM CỦA HỌC SINH (Đã lọc bỏ dòng gạch xóa):
 {sympy_block}
 QUY TẮC SƯ PHẠM BẮT BUỘC:
 1. Đánh giá từng tiêu chí trong Barem (`passed` | `partial` | `failed`), điểm từng tiêu chí nằm trong `[0, max_points]` và ưu tiên bội số đẹp `0.25đ`.
-2. CHỈ trừ điểm tiêu chí ĐKXĐ nếu bài toán thực sự có mẫu thức chứa ẩn hoặc căn thức. Bỏ qua hình vẽ hoặc lời giải ghi `"Bỏ"` / gạch xóa.
-3. Phát hiện & trừ điểm nghiêm lỗi khái niệm cơ bản (vd giá trị tuyệt đối bằng số âm `|A| = -k`).
-4. ERROR PROPAGATION: Nếu sai tính toán ở bước trên nhưng bước sau vẫn đúng phương pháp, bảo lưu 50% điểm phương pháp cho các bước sau.
+2. CHỈ trừ điểm tiêu chí ĐKXĐ nếu bài toán thực sự có mẫu thức chứa ẩn hoặc căn thức.
+
+{strictness_policy}
+
+{_HINTS_AND_SOLUTIONS_RULES}
 
 {_SCIENTIFIC_TONE_AND_LATEX_RULES}
 
 TRẢ VỀ JSON HỢP LỆ:
 {{
   "suggested_score": 1.25,
+  "difficulty_level": "{rubric.difficulty_level}",
+  "is_unsolved": false,
+  "hint_steps": [],
+  "suggested_solution": "",
   "error_propagation_detected": false,
   "affected_steps": [],
   "confidence": 0.95,
@@ -1817,15 +2023,32 @@ TRẢ VỀ JSON HỢP LỆ:
             ),
         )
         # v0.7.1: điểm câu = Σ tiêu chí, kẹp theo điểm tối đa của barem
-        return fit_result_to_max(q_res, max_total)
+        fitted = fit_result_to_max(q_res, max_total)
+        diff, is_unsolved, hints, sol = _extract_hints_and_solution(
+            data,
+            earned=float(fitted.suggested_score or 0.0),
+            max_pts=float(fitted.total_points or fitted.max_score or max_total),
+            fallback_rubric=rubric,
+        )
+        fitted.difficulty_level = diff
+        fitted.is_unsolved = is_unsolved
+        fitted.hint_steps = hints
+        fitted.suggested_solution = sol
+        return fitted
 
     def _call_openai_reasoning_grader(
         self,
         question: ExtractedQuestion,
         rubric: QuestionRubric,
         math_verification: MathVerificationSummary | None = None,
+        grading_strictness: str = "lenient",
     ) -> QuestionGradingResult:
-        prompt = self._build_rubric_prompt(question, rubric, math_verification)
+        prompt = self._build_rubric_prompt(
+            question,
+            rubric,
+            math_verification,
+            grading_strictness=grading_strictness,
+        )
         data = self._call_openai_prompt_json(prompt, timeout=30.0)
         return self._parse_rubric_response(data, rubric)
 
@@ -1834,8 +2057,14 @@ TRẢ VỀ JSON HỢP LỆ:
         question: ExtractedQuestion,
         rubric: QuestionRubric,
         math_verification: MathVerificationSummary | None = None,
+        grading_strictness: str = "lenient",
     ) -> QuestionGradingResult:
-        prompt = self._build_rubric_prompt(question, rubric, math_verification)
+        prompt = self._build_rubric_prompt(
+            question,
+            rubric,
+            math_verification,
+            grading_strictness=grading_strictness,
+        )
         data = self._generate_gemini_json(prompt)
         return self._parse_rubric_response(data, rubric)
 
@@ -2046,12 +2275,21 @@ TRẢ VỀ JSON HỢP LỆ:
             summary = f"Lỗi sai: {'; '.join(failed_feedbacks)} | Khắc phục: bổ sung đầy đủ các bước thiếu và đối chiếu lại kết quả."
         summary = format_scientific_math_latex(summary)
 
+        max_q_pts = rubric.total_points or rubric.max_score
+        is_unsolved_rule = not bool(active_lines)
+        diff_rule, _, hints_rule, sol_rule = _extract_hints_and_solution(
+            {"difficulty_level": rubric.difficulty_level, "is_unsolved": is_unsolved_rule},
+            earned=total_awarded,
+            max_pts=max_q_pts,
+            fallback_rubric=rubric,
+        )
+
         return QuestionGradingResult(
             question_id=rubric.question_id,
             suggested_score=total_awarded,
             earned_points=total_awarded,
-            max_score=rubric.total_points or rubric.max_score,
-            total_points=rubric.total_points or rubric.max_score,
+            max_score=max_q_pts,
+            total_points=max_q_pts,
             self_critique_applied=run_self_critique,
             needs_review=needs_review,
             review_reasons=review_reasons,
@@ -2062,6 +2300,10 @@ TRẢ VỀ JSON HỢP LỆ:
             confidence=calc_conf,
             confidence_level=conf_level,
             teacher_summary_comment=summary,
+            difficulty_level=diff_rule,
+            is_unsolved=is_unsolved_rule,
+            hint_steps=hints_rule,
+            suggested_solution=sol_rule,
         )
 
 

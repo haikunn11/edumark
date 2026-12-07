@@ -3,15 +3,242 @@ from __future__ import annotations
 from contextlib import contextmanager
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from backend.app.core.config import settings
+from backend.app.core.crypto import (
+    decrypt_secret_text,
+    encrypt_secret_text,
+    is_db_encryption_enabled,
+    mask_secret_code,
+)
 from backend.app.models.schemas import ExamRubric, SubmissionGradingRecord
+
+logger = logging.getLogger(__name__)
+
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    _PG_INTEGRITY_ERROR: tuple[type[BaseException], ...] = (psycopg.IntegrityError,)
+except ImportError:  # pragma: no cover - runtime fallback when psycopg absent
+    psycopg = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
+    ConnectionPool = None  # type: ignore[assignment]
+    _PG_INTEGRITY_ERROR = ()
+
+
+def _is_postgres_url(val: str | None) -> bool:
+    s = str(val or "").strip().lower()
+    return s.startswith("postgresql://") or s.startswith("postgres://")
+
+
+def _normalize_postgres_url(
+    raw_url: str,
+    ssl_mode: str = "",
+    environment: str = "local",
+) -> str:
+    """Normalize postgres:// URLs and enforce sslmode=require for remote cloud hosts."""
+    raw = str(raw_url or "").strip()
+    if raw.startswith("postgres://"):
+        raw = "postgresql://" + raw[len("postgres://") :]
+    if not raw.startswith("postgresql://"):
+        raise ValueError("DATABASE_URL phải có định dạng postgresql://... hoặc postgres://...")
+
+    parts = urlsplit(raw)
+    query_pairs = parse_qsl(parts.query, keep_blank_values=True)
+    has_sslmode = any(k.lower() == "sslmode" for k, _ in query_pairs)
+    if not has_sslmode:
+        chosen_ssl = str(ssl_mode or "").strip()
+        if not chosen_ssl and str(environment or "local").strip().lower() != "local":
+            host = str(parts.hostname or "").strip().lower()
+            if host not in ("localhost", "127.0.0.1", "::1", ""):
+                chosen_ssl = "require"
+        if chosen_ssl:
+            query_pairs.append(("sslmode", chosen_ssl))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query_pairs), parts.fragment))
+
+
+def _is_pooler_postgres_url(url: str) -> bool:
+    """Detect PgBouncer / Neon pooler / Supabase Supavisor (:6543) or DSNs with explicit options."""
+    try:
+        parts = urlsplit(str(url or "").strip())
+    except ValueError:
+        return False
+    host = str(parts.hostname or "").strip().lower()
+    if "pooler" in host:
+        return True
+    try:
+        if parts.port == 6543:
+            return True
+    except ValueError:
+        pass
+    query_keys = {k.lower() for k, _ in parse_qsl(parts.query, keep_blank_values=True)}
+    if "options" in query_keys:
+        return True
+    return False
+
+
+def _build_pg_pool_config(norm_url: str) -> tuple[int, int, dict]:
+    """Compute safe psycopg_pool (min_size, max_size, conn_kwargs) for direct PG and poolers."""
+    pool_min = max(1, int(settings.DB_POOL_MIN or 1))
+    pool_max = max(pool_min, max(2, int(settings.DB_POOL_MAX or 10)))
+    pool_kwargs: dict = {
+        "row_factory": dict_row,
+        "connect_timeout": 10,
+        "prepare_threshold": None,
+    }
+    if not _is_pooler_postgres_url(norm_url):
+        stmt_ms = max(0, int(getattr(settings, "DB_STATEMENT_TIMEOUT_MS", 15000) or 0))
+        lock_ms = max(0, int(getattr(settings, "DB_LOCK_TIMEOUT_MS", 5000) or 0))
+        opt_parts: list[str] = []
+        if stmt_ms > 0:
+            opt_parts.append(f"-c statement_timeout={stmt_ms}")
+        if lock_ms > 0:
+            opt_parts.append(f"-c lock_timeout={lock_ms}")
+        if opt_parts:
+            pool_kwargs["options"] = " ".join(opt_parts)
+    return pool_min, pool_max, pool_kwargs
+
+
+def _match_dollar_quote_tag(sql: str, start: int) -> str | None:
+    """Return PostgreSQL dollar-quote delimiter ($$ or $tag$) at sql[start:], or None."""
+    n = len(sql)
+    if start >= n or sql[start] != "$":
+        return None
+    if start + 1 < n and sql[start + 1] == "$":
+        return "$$"
+    j = start + 1
+    if j >= n or not (sql[j].isalpha() or sql[j] == "_"):
+        return None
+    j += 1
+    while j < n and (sql[j].isalnum() or sql[j] == "_"):
+        j += 1
+    if j < n and sql[j] == "$":
+        return sql[start : j + 1]
+    return None
+
+
+def _translate_qmark_to_pg(sql: str) -> str:
+    """Translate SQLite '?' placeholders to psycopg '%s' across all PostgreSQL lexical contexts."""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+
+        # 1. Single-quoted string literal ('...') with '' escape
+        if ch == "'":
+            out.append("'")
+            i += 1
+            while i < n:
+                c = sql[i]
+                if c == "'":
+                    out.append("'")
+                    if i + 1 < n and sql[i + 1] == "'":
+                        out.append("'")
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                out.append("%%" if c == "%" else c)
+                i += 1
+            continue
+
+        # 2. Double-quoted identifier ("...") with "" escape
+        if ch == '"':
+            out.append('"')
+            i += 1
+            while i < n:
+                c = sql[i]
+                if c == '"':
+                    out.append('"')
+                    if i + 1 < n and sql[i + 1] == '"':
+                        out.append('"')
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                out.append("%%" if c == "%" else c)
+                i += 1
+            continue
+
+        # 3. Line comment (-- ... \n)
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            out.append("--")
+            i += 2
+            while i < n:
+                c = sql[i]
+                out.append("%%" if c == "%" else c)
+                i += 1
+                if c == "\n":
+                    break
+            continue
+
+        # 4. Block comment (/* ... */, supporting PostgreSQL nesting)
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            out.append("/*")
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if sql[i] == "/" and i + 1 < n and sql[i + 1] == "*":
+                    out.append("/*")
+                    depth += 1
+                    i += 2
+                elif sql[i] == "*" and i + 1 < n and sql[i + 1] == "/":
+                    out.append("*/")
+                    depth -= 1
+                    i += 2
+                else:
+                    c = sql[i]
+                    out.append("%%" if c == "%" else c)
+                    i += 1
+            continue
+
+        # 5. Dollar-quoted string ($$...$$ or $tag$...$tag$)
+        if ch == "$":
+            tag = _match_dollar_quote_tag(sql, i)
+            if tag is not None:
+                out.append(tag)
+                tag_len = len(tag)
+                i += tag_len
+                while i < n:
+                    if sql.startswith(tag, i):
+                        out.append(tag)
+                        i += tag_len
+                        break
+                    c = sql[i]
+                    out.append("%%" if c == "%" else c)
+                    i += 1
+                continue
+
+        if ch == "?":
+            out.append("%s")
+        elif ch == "%":
+            out.append("%%")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+class _PgConnectionAdapter:
+    """Adapter exposing a sqlite3-compatible .execute(sql, params) interface over psycopg."""
+
+    def __init__(self, conn) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params=None):
+        if params is None or (isinstance(params, (list, tuple)) and len(params) == 0):
+            return self._conn.execute(sql)
+        return self._conn.execute(_translate_qmark_to_pg(sql), params)
 
 
 def _to_bool(val: object, default: bool = False) -> bool:
@@ -48,18 +275,147 @@ def _normalize_ip_or_cidr_db(raw: str) -> str:
 
 
 class EduMarkDatabase:
-    """SQLite persistence layer (WAL mode) cho ExamRubric, SubmissionGradingRecord, BatchJob và Access/Device Hub."""
+    """Dual-engine persistence layer (PostgreSQL + SQLite fallback) cho ExamRubric, SubmissionGradingRecord, BatchJob và Access/Device Hub."""
 
-    def __init__(self, db_path: str | None = None) -> None:
-        self.db_path = db_path or settings.DB_PATH
+    def __init__(
+        self,
+        db_path: str | None = None,
+        database_url: str | None = None,
+        seed_from_env: bool = True,
+    ) -> None:
+        self.backend = "sqlite"
+        self.is_postgres = False
+        self.database_url = ""
+        self.db_path = settings.DB_PATH
+        self._seed_from_env = bool(seed_from_env)
+        self._pool = None
         self._memory_conn: sqlite3.Connection | None = None
+        self._configure_target(db_path=db_path, database_url=database_url)
+        self._init_schema(seed_from_env=self._seed_from_env)
+
+    def _configure_target(self, db_path: str | None = None, database_url: str | None = None) -> None:
+        raw_pg_url = ""
+        raw_sqlite_path = ""
+        env_lower = str(settings.ENVIRONMENT or "local").strip().lower()
+        is_prod = env_lower in ("production", "prod")
+
+        if database_url is not None and str(database_url).strip():
+            cand = str(database_url).strip()
+            if not _is_postgres_url(cand):
+                raise ValueError("database_url phải có định dạng postgresql://... hoặc postgres://...")
+            raw_pg_url = cand
+        elif db_path is not None and str(db_path).strip():
+            cand = str(db_path).strip()
+            if _is_postgres_url(cand):
+                raw_pg_url = cand
+            else:
+                raw_sqlite_path = cand
+        else:
+            env_url = str(settings.DATABASE_URL or "").strip()
+            if env_url:
+                if not _is_postgres_url(env_url):
+                    raise ValueError("DATABASE_URL phải có định dạng postgresql://... hoặc postgres://...")
+                raw_pg_url = env_url
+            elif settings.REQUIRE_POSTGRES:
+                raise RuntimeError("REQUIRE_POSTGRES=true nhưng chưa cấu hình DATABASE_URL (postgresql://...).")
+            elif is_prod and not bool(getattr(settings, "ALLOW_SQLITE_IN_PROD", False)):
+                raise RuntimeError(
+                    "ENVIRONMENT=production yêu cầu cấu hình DATABASE_URL PostgreSQL "
+                    "(hoặc đặt ALLOW_SQLITE_IN_PROD=true nếu cố ý dùng SQLite)."
+                )
+            else:
+                if env_lower in ("staging", "production", "prod"):
+                    logger.warning(
+                        "SQLite fallback đang chạy ở môi trường %s; khuyến nghị cấu hình DATABASE_URL PostgreSQL.",
+                        settings.ENVIRONMENT,
+                    )
+                raw_sqlite_path = settings.DB_PATH
+
+        if raw_pg_url:
+            if (
+                is_prod
+                and not is_db_encryption_enabled()
+                and not bool(getattr(settings, "ALLOW_PLAINTEXT_SECRETS_IN_PROD", False))
+            ):
+                raise RuntimeError(
+                    "ENVIRONMENT=production với PostgreSQL yêu cầu cấu hình EDUMARK_DB_ENCRYPTION_KEY "
+                    "để mã hóa bí mật lưu trữ (hoặc đặt ALLOW_PLAINTEXT_SECRETS_IN_PROD=true)."
+                )
+            if env_lower == "staging" and not is_db_encryption_enabled():
+                logger.warning(
+                    "PostgreSQL đang chạy ở môi trường staging mà chưa cấu hình EDUMARK_DB_ENCRYPTION_KEY; "
+                    "khuyến nghị bật mã hóa bí mật lưu trữ."
+                )
+            if ConnectionPool is None or psycopg is None:
+                raise RuntimeError("Chưa cài đặt psycopg[binary] và psycopg-pool để kết nối PostgreSQL.")
+            norm_url = _normalize_postgres_url(
+                raw_pg_url,
+                ssl_mode=settings.DB_SSL_MODE,
+                environment=settings.ENVIRONMENT,
+            )
+            pool_min, pool_max, pool_kwargs = _build_pg_pool_config(norm_url)
+            self.backend = "postgresql"
+            self.is_postgres = True
+            self.database_url = norm_url
+            self.db_path = ""
+            self._pool = ConnectionPool(
+                conninfo=norm_url,
+                min_size=pool_min,
+                max_size=pool_max,
+                timeout=10.0,
+                max_idle=180.0,
+                max_lifetime=1800.0,
+                reconnect_timeout=15.0,
+                check=ConnectionPool.check_connection,
+                open=True,
+                kwargs=pool_kwargs,
+            )
+            return
+
+        self.backend = "sqlite"
+        self.is_postgres = False
+        self.database_url = ""
+        self.db_path = raw_sqlite_path or settings.DB_PATH
         if self.db_path != ":memory:":
             parent = os.path.dirname(os.path.abspath(self.db_path))
             os.makedirs(parent, exist_ok=True)
-        self._init_schema()
+
+    def close(self) -> None:
+        if self._pool is not None:
+            try:
+                self._pool.close()
+            except Exception:
+                pass
+            self._pool = None
+        if self._memory_conn is not None:
+            try:
+                self._memory_conn.close()
+            except Exception:
+                pass
+            self._memory_conn = None
+
+    def reconfigure(
+        self,
+        database_url: str | None = None,
+        db_path: str | None = None,
+        seed_from_env: bool | None = None,
+    ) -> None:
+        self.close()
+        if seed_from_env is not None:
+            self._seed_from_env = bool(seed_from_env)
+        self._configure_target(db_path=db_path, database_url=database_url)
+        self._init_schema(seed_from_env=self._seed_from_env)
 
     @contextmanager
     def _connect(self):
+        if self.is_postgres:
+            if self._pool is None:
+                raise RuntimeError("PostgreSQL connection pool chưa sẵn sàng.")
+            with self._pool.connection() as conn:
+                with conn.transaction():
+                    yield _PgConnectionAdapter(conn)
+            return
+
         if self.db_path == ":memory:":
             if self._memory_conn is None:
                 self._memory_conn = sqlite3.connect(":memory:", timeout=15.0, check_same_thread=False)
@@ -75,161 +431,189 @@ class EduMarkDatabase:
         finally:
             conn.close()
 
-    def _init_schema(self) -> None:
-        with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS exams (
-                    exam_id TEXT PRIMARY KEY,
-                    payload_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS submissions (
-                    submission_id TEXT PRIMARY KEY,
-                    exam_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    payload_json TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_submissions_exam_id ON submissions(exam_id);
-                CREATE INDEX IF NOT EXISTS idx_submissions_created_at ON submissions(created_at DESC);
-                CREATE TABLE IF NOT EXISTS batch_jobs (
-                    job_id TEXT PRIMARY KEY,
-                    exam_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    payload_json TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS gradebooks (
-                    gradebook_id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    exam_id TEXT NOT NULL,
-                    file_path TEXT NOT NULL,
-                    config_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS provider_accounts (
-                    account_id TEXT PRIMARY KEY,
-                    provider TEXT NOT NULL,
-                    auth_type TEXT NOT NULL,
-                    label TEXT NOT NULL,
-                    account_email TEXT DEFAULT '',
-                    base_url TEXT DEFAULT '',
-                    vision_model TEXT DEFAULT '',
-                    reasoning_model TEXT DEFAULT '',
-                    secret_json TEXT NOT NULL,
-                    is_active INTEGER NOT NULL DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'connected',
-                    last_tested_at TEXT DEFAULT '',
-                    last_error TEXT DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_provider_accounts_active ON provider_accounts(is_active DESC, updated_at DESC);
-                CREATE TABLE IF NOT EXISTS provider_auth_logs (
-                    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    account_id TEXT DEFAULT '',
-                    provider TEXT NOT NULL,
-                    event_type TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    detail TEXT NOT NULL,
-                    client_ip TEXT DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_provider_auth_logs_created ON provider_auth_logs(created_at DESC, log_id DESC);
-                CREATE TABLE IF NOT EXISTS oauth_states (
-                    state TEXT PRIMARY KEY,
-                    provider TEXT NOT NULL,
-                    code_verifier TEXT NOT NULL,
-                    redirect_uri TEXT NOT NULL,
-                    label TEXT DEFAULT '',
-                    vision_model TEXT DEFAULT '',
-                    reasoning_model TEXT DEFAULT '',
-                    extra_json TEXT DEFAULT '{}',
-                    created_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS security_settings (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    ip_check_mode TEXT NOT NULL DEFAULT 'blacklist',
-                    allow_loopback_bypass INTEGER NOT NULL DEFAULT 1,
-                    device_limit_enabled INTEGER NOT NULL DEFAULT 0,
-                    global_max_devices INTEGER NOT NULL DEFAULT 5,
-                    require_access_key INTEGER NOT NULL DEFAULT 0,
-                    require_device_approval INTEGER NOT NULL DEFAULT 0,
-                    public_apk_url TEXT DEFAULT '',
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS ip_rules (
-                    rule_id TEXT PRIMARY KEY,
-                    ip_or_cidr TEXT NOT NULL,
-                    rule_type TEXT NOT NULL,
-                    label TEXT DEFAULT '',
-                    is_active INTEGER NOT NULL DEFAULT 1,
-                    expires_at TEXT DEFAULT '',
-                    hit_count INTEGER NOT NULL DEFAULT 0,
-                    last_hit_at TEXT DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_ip_rules_active ON ip_rules(is_active, rule_type);
-                CREATE TABLE IF NOT EXISTS access_keys (
-                    key_id TEXT PRIMARY KEY,
-                    code TEXT NOT NULL UNIQUE,
-                    owner_name TEXT NOT NULL,
-                    max_devices INTEGER NOT NULL DEFAULT 2,
-                    allowed_cidr TEXT DEFAULT '',
-                    is_active INTEGER NOT NULL DEFAULT 1,
-                    expires_at TEXT DEFAULT '',
-                    note TEXT DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_access_keys_code ON access_keys(code);
-                CREATE TABLE IF NOT EXISTS registered_devices (
-                    device_id TEXT PRIMARY KEY,
-                    access_key_id TEXT DEFAULT '',
-                    device_name TEXT NOT NULL DEFAULT 'Thiết bị chưa đặt tên',
-                    platform TEXT DEFAULT 'unknown',
-                    user_agent TEXT DEFAULT '',
-                    first_ip TEXT DEFAULT '',
-                    last_ip TEXT DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'active',
-                    request_count INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    last_seen_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_devices_status_key ON registered_devices(status, access_key_id);
-                CREATE TABLE IF NOT EXISTS access_audit_logs (
-                    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    client_ip TEXT NOT NULL,
-                    device_id TEXT DEFAULT '',
-                    access_key_code TEXT DEFAULT '',
-                    path TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    reason TEXT DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_access_audit_created ON access_audit_logs(created_at DESC, log_id DESC);
-                """
+    def _init_schema(self, seed_from_env: bool = True) -> None:
+        id_col = "BIGSERIAL PRIMARY KEY" if self.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        ddl_statements = [
+            """
+            CREATE TABLE IF NOT EXISTS exams (
+                exam_id TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS submissions (
+                submission_id TEXT PRIMARY KEY,
+                exam_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_submissions_exam_id ON submissions(exam_id)",
+            "CREATE INDEX IF NOT EXISTS idx_submissions_created_at ON submissions(created_at DESC)",
+            """
+            CREATE TABLE IF NOT EXISTS batch_jobs (
+                job_id TEXT PRIMARY KEY,
+                exam_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS gradebooks (
+                gradebook_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                exam_id TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                config_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS provider_accounts (
+                account_id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                auth_type TEXT NOT NULL,
+                label TEXT NOT NULL,
+                account_email TEXT DEFAULT '',
+                base_url TEXT DEFAULT '',
+                vision_model TEXT DEFAULT '',
+                reasoning_model TEXT DEFAULT '',
+                secret_json TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'connected',
+                last_tested_at TEXT DEFAULT '',
+                last_error TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_provider_accounts_active ON provider_accounts(is_active DESC, updated_at DESC)",
+            f"""
+            CREATE TABLE IF NOT EXISTS provider_auth_logs (
+                log_id {id_col},
+                account_id TEXT DEFAULT '',
+                provider TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                client_ip TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_provider_auth_logs_created ON provider_auth_logs(created_at DESC, log_id DESC)",
+            """
+            CREATE TABLE IF NOT EXISTS oauth_states (
+                state TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                code_verifier TEXT NOT NULL,
+                redirect_uri TEXT NOT NULL,
+                label TEXT DEFAULT '',
+                vision_model TEXT DEFAULT '',
+                reasoning_model TEXT DEFAULT '',
+                extra_json TEXT DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS security_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                ip_check_mode TEXT NOT NULL DEFAULT 'blacklist',
+                allow_loopback_bypass INTEGER NOT NULL DEFAULT 1,
+                device_limit_enabled INTEGER NOT NULL DEFAULT 0,
+                global_max_devices INTEGER NOT NULL DEFAULT 5,
+                require_access_key INTEGER NOT NULL DEFAULT 0,
+                require_device_approval INTEGER NOT NULL DEFAULT 0,
+                public_apk_url TEXT DEFAULT '',
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS ip_rules (
+                rule_id TEXT PRIMARY KEY,
+                ip_or_cidr TEXT NOT NULL,
+                rule_type TEXT NOT NULL,
+                label TEXT DEFAULT '',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                expires_at TEXT DEFAULT '',
+                hit_count INTEGER NOT NULL DEFAULT 0,
+                last_hit_at TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_ip_rules_active ON ip_rules(is_active, rule_type)",
+            """
+            CREATE TABLE IF NOT EXISTS access_keys (
+                key_id TEXT PRIMARY KEY,
+                code TEXT NOT NULL UNIQUE,
+                owner_name TEXT NOT NULL,
+                max_devices INTEGER NOT NULL DEFAULT 2,
+                allowed_cidr TEXT DEFAULT '',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                expires_at TEXT DEFAULT '',
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_access_keys_code ON access_keys(code)",
+            """
+            CREATE TABLE IF NOT EXISTS registered_devices (
+                device_id TEXT PRIMARY KEY,
+                access_key_id TEXT DEFAULT '',
+                device_name TEXT NOT NULL DEFAULT 'Thiết bị chưa đặt tên',
+                platform TEXT DEFAULT 'unknown',
+                user_agent TEXT DEFAULT '',
+                first_ip TEXT DEFAULT '',
+                last_ip TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                request_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_devices_status_key ON registered_devices(status, access_key_id)",
+            f"""
+            CREATE TABLE IF NOT EXISTS access_audit_logs (
+                log_id {id_col},
+                client_ip TEXT NOT NULL,
+                device_id TEXT DEFAULT '',
+                access_key_code TEXT DEFAULT '',
+                path TEXT NOT NULL,
+                action TEXT NOT NULL,
+                reason TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_access_audit_created ON access_audit_logs(created_at DESC, log_id DESC)",
+        ]
+        with self._connect() as conn:
+            if not self.is_postgres:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+            for stmt in ddl_statements:
+                conn.execute(stmt)
             had_security_row = (
                 conn.execute("SELECT 1 FROM security_settings WHERE id = 1").fetchone() is not None
             )
             now_iso = datetime.now(timezone.utc).isoformat()
             conn.execute(
                 """
-                INSERT OR IGNORE INTO security_settings (
+                INSERT INTO security_settings (
                     id, ip_check_mode, allow_loopback_bypass, device_limit_enabled,
                     global_max_devices, require_access_key, require_device_approval,
                     public_apk_url, updated_at
                 ) VALUES (1, 'blacklist', 1, 0, 5, 0, 0, '', ?)
+                ON CONFLICT(id) DO NOTHING
                 """,
                 (now_iso,),
             )
-        self._seed_access_control_from_env(fresh_security_settings=not had_security_row)
+        if seed_from_env:
+            self._seed_access_control_from_env(fresh_security_settings=not had_security_row)
 
     def _seed_access_control_from_env(self, fresh_security_settings: bool = False) -> None:
         with self._connect() as conn:
@@ -530,9 +914,10 @@ class EduMarkDatabase:
 
     # --- Provider Accounts, Auth Logs & OAuth States (v0.8.0) ---
     @staticmethod
-    def _row_to_provider_account(row: sqlite3.Row) -> dict:
+    def _row_to_provider_account(row: sqlite3.Row | dict) -> dict:
         d = dict(row)
         d["is_active"] = bool(d.get("is_active", 0))
+        d["secret_json"] = decrypt_secret_text(str(d.get("secret_json") or "{}"))
         return d
 
     def save_provider_account(self, account: dict) -> dict:
@@ -542,10 +927,9 @@ class EduMarkDatabase:
         secret_val = account.get("secret_json")
         if not isinstance(secret_val, str):
             secret_val = json.dumps(account.get("secret") or {}, ensure_ascii=False)
+        secret_val = encrypt_secret_text(secret_val)
         is_active_int = 1 if account.get("is_active") else 0
         with self._connect() as conn:
-            if is_active_int:
-                conn.execute("UPDATE provider_accounts SET is_active = 0")
             conn.execute(
                 """
                 INSERT INTO provider_accounts (
@@ -587,6 +971,11 @@ class EduMarkDatabase:
                     updated_at,
                 ),
             )
+            if is_active_int:
+                conn.execute(
+                    "UPDATE provider_accounts SET is_active = CASE WHEN account_id = ? THEN 1 ELSE 0 END",
+                    (account["account_id"],),
+                )
             row = conn.execute(
                 "SELECT * FROM provider_accounts WHERE account_id = ?",
                 (account["account_id"],),
@@ -624,10 +1013,13 @@ class EduMarkDatabase:
             ).fetchone()
             if not row:
                 return None
-            conn.execute("UPDATE provider_accounts SET is_active = 0")
             conn.execute(
-                "UPDATE provider_accounts SET is_active = 1, updated_at = ? WHERE account_id = ?",
-                (now, account_id),
+                """
+                UPDATE provider_accounts
+                SET is_active = CASE WHEN account_id = ? THEN 1 ELSE 0 END,
+                    updated_at = CASE WHEN account_id = ? THEN ? ELSE updated_at END
+                """,
+                (account_id, account_id, now),
             )
             updated = conn.execute(
                 "SELECT * FROM provider_accounts WHERE account_id = ?",
@@ -655,18 +1047,15 @@ class EduMarkDatabase:
     ) -> dict:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
-            cur = conn.execute(
+            row = conn.execute(
                 """
                 INSERT INTO provider_auth_logs (
                     account_id, provider, event_type, status, detail, client_ip, created_at
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                RETURNING *
                 """,
                 (account_id or "", provider, event_type, status, detail, client_ip or "", now),
-            )
-            row = conn.execute(
-                "SELECT * FROM provider_auth_logs WHERE log_id = ?",
-                (cur.lastrowid,),
             ).fetchone()
         return dict(row)
 
@@ -690,6 +1079,8 @@ class EduMarkDatabase:
         extra_json = state_row.get("extra_json")
         if not isinstance(extra_json, str):
             extra_json = json.dumps(state_row.get("extra") or {}, ensure_ascii=False)
+        code_verifier_enc = encrypt_secret_text(str(state_row["code_verifier"] or ""))
+        extra_json_enc = encrypt_secret_text(extra_json)
         with self._connect() as conn:
             conn.execute("DELETE FROM oauth_states WHERE expires_at < ?", (now,))
             conn.execute(
@@ -713,12 +1104,12 @@ class EduMarkDatabase:
                 (
                     state_row["state"],
                     state_row["provider"],
-                    state_row["code_verifier"],
+                    code_verifier_enc,
                     state_row["redirect_uri"],
                     state_row.get("label", ""),
                     state_row.get("vision_model", ""),
                     state_row.get("reasoning_model", ""),
-                    extra_json,
+                    extra_json_enc,
                     state_row.get("created_at") or now,
                     state_row["expires_at"],
                 ),
@@ -728,11 +1119,16 @@ class EduMarkDatabase:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute("DELETE FROM oauth_states WHERE expires_at < ?", (now,))
-            row = conn.execute("SELECT * FROM oauth_states WHERE state = ?", (state,)).fetchone()
-            if not row:
-                return None
-            conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
-        return dict(row)
+            row = conn.execute(
+                "DELETE FROM oauth_states WHERE state = ? RETURNING *",
+                (state,),
+            ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["code_verifier"] = decrypt_secret_text(str(d.get("code_verifier") or ""), default="")
+        d["extra_json"] = decrypt_secret_text(str(d.get("extra_json") or "{}"), default="{}")
+        return d
 
     # --- Access Control, IP Guard, Device Limit & Entity Stats (v0.9.0) ---
     @staticmethod
@@ -869,7 +1265,7 @@ class EduMarkDatabase:
 
     # --- IP Rules ---
     @staticmethod
-    def _row_to_ip_rule(row: sqlite3.Row) -> dict:
+    def _row_to_ip_rule(row: sqlite3.Row | dict) -> dict:
         d = dict(row)
         d["is_active"] = bool(d.get("is_active", 1))
         d["hit_count"] = int(d.get("hit_count", 0))
@@ -951,7 +1347,7 @@ class EduMarkDatabase:
 
     # --- Access Keys ---
     @staticmethod
-    def _row_to_access_key(row: sqlite3.Row) -> dict:
+    def _row_to_access_key(row: sqlite3.Row | dict) -> dict:
         d = dict(row)
         d["is_active"] = bool(d.get("is_active", 1))
         d["max_devices"] = int(d.get("max_devices", 2))
@@ -1015,7 +1411,7 @@ class EduMarkDatabase:
                     """,
                     (key_id, code, owner_name, max_devices, allowed_cidr, is_active_int, expires_at, note, created_at, now),
                 )
-            except sqlite3.IntegrityError as exc:
+            except (sqlite3.IntegrityError, *_PG_INTEGRITY_ERROR) as exc:
                 raise ValueError(f"Mã truy cập '{code}' đã tồn tại.") from exc
 
             saved = conn.execute(
@@ -1085,7 +1481,7 @@ class EduMarkDatabase:
 
     # --- Registered Devices ---
     @staticmethod
-    def _row_to_device(row: sqlite3.Row) -> dict:
+    def _row_to_device(row: sqlite3.Row | dict) -> dict:
         d = dict(row)
         d["request_count"] = int(d.get("request_count", 0))
         d["access_key_code"] = str(d.get("access_key_code") or "")
@@ -1303,39 +1699,51 @@ class EduMarkDatabase:
         access_key_code: str = "",
     ) -> dict:
         now = datetime.now(timezone.utc).isoformat()
+        masked_code = mask_secret_code(access_key_code)
         with self._connect() as conn:
-            cur = conn.execute(
+            inserted = conn.execute(
                 """
                 INSERT INTO access_audit_logs (
                     client_ip, device_id, access_key_code, path, action, reason, created_at
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                RETURNING *
                 """,
                 (
                     client_ip or "",
                     device_id or "",
-                    (access_key_code or "").strip().upper(),
+                    masked_code,
                     path or "",
                     action or "allowed",
                     reason or "",
                     now,
                 ),
-            )
-            new_id = cur.lastrowid
-            conn.execute(
-                """
-                DELETE FROM access_audit_logs
-                WHERE log_id <= COALESCE(
-                    (SELECT log_id FROM access_audit_logs ORDER BY log_id DESC LIMIT 1 OFFSET 1000),
-                    -1
-                )
-                """
-            )
-            row = conn.execute(
-                "SELECT * FROM access_audit_logs WHERE log_id = ?",
-                (new_id,),
             ).fetchone()
-        return dict(row)
+            inserted_id = int(inserted["log_id"]) if inserted and inserted["log_id"] is not None else 0
+            if inserted_id > 1000 and (inserted_id % 25 == 0):
+                if self.is_postgres:
+                    conn.execute(
+                        """
+                        DELETE FROM access_audit_logs
+                        WHERE log_id IN (
+                            SELECT log_id FROM access_audit_logs
+                            ORDER BY log_id DESC
+                            OFFSET 1000
+                            FOR UPDATE SKIP LOCKED
+                        )
+                        """
+                    )
+                else:
+                    conn.execute(
+                        """
+                        DELETE FROM access_audit_logs
+                        WHERE log_id <= COALESCE(
+                            (SELECT log_id FROM access_audit_logs ORDER BY log_id DESC LIMIT 1 OFFSET 1000),
+                            -1
+                        )
+                        """
+                    )
+        return dict(inserted)
 
     def list_access_audit_logs(
         self,

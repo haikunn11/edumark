@@ -15,6 +15,7 @@
   <script src="/static/theme.js"></script>
   <script src="/static/device-client.js"></script>
   <script src="/static/local-store.js"></script>
+  <script src="/static/geometry-renderer.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" />
@@ -33,6 +34,9 @@
     details.mob-ocr-group > summary { list-style: none; }
     details.mob-ocr-group > summary::-webkit-details-marker { display: none; }
     details.mob-ocr-group[open] .mob-ocr-chevron { transform: rotate(90deg); }
+    details.mob-hint-group > summary { list-style: none; }
+    details.mob-hint-group > summary::-webkit-details-marker { display: none; }
+    details.mob-hint-group[open] .mob-hint-chevron { transform: rotate(90deg); }
   </style>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen font-sans selection:bg-indigo-600/40">
@@ -42,7 +46,7 @@
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
         <a href="/app" class="em-logo text-[24px]">edumark<svg class="em-sparks" width="18" height="17" viewBox="0 0 22 20" aria-hidden="true"><g stroke-width="3.2" stroke-linecap="round"><path d="M4 12 L2 6" stroke="#F6AF2F"/><path d="M8.5 10 L9 3" stroke="#3382BF"/><path d="M13 11 L17 5" stroke="#6FB043"/><path d="M15 15 L20.5 13" stroke="#CF2967"/></g></svg></a>
-        <span class="em-chip em-chip-soft !h-5 !px-1.5 !text-[10px] em-num">v1.3.2</span>
+        <span class="em-chip em-chip-soft !h-5 !px-1.5 !text-[10px] em-num">v1.4.0</span>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         <a id="mob-install-btn" href="/install" class="em-btn em-btn-primary em-btn-sm !h-9 !px-2.5 !text-xs" title="Cài App EduMark AI lên iPhone / Samsung ($0)"><i class="fa-solid fa-download"></i><span>Cài App</span></a>
@@ -90,11 +94,28 @@
           <label class="text-xs font-semibold uppercase tracking-wider text-slate-400">Đề thi / Barem chấm</label>
           <span id="capture-limit-label" class="text-[11px] text-indigo-400">Tối đa 10 trang / 1 HS</span>
         </div>
-        <select id="exam-select" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-indigo-500">
-          <option value="AUTO">🎯 Tự động nhận diện Đề bài (AI Auto)</option>
-          <option value="TOAN9_01">📐 TOAN9_01 — PT chứa ẩn ở mẫu</option>
-        </select>
+        <div class="flex items-center gap-2">
+          <select id="exam-select" class="flex-1 min-w-0 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-indigo-500">
+            <option value="AUTO">🎯 Tự động nhận diện Đề bài (AI Auto)</option>
+            <option value="TOAN9_01">📐 TOAN9_01 — PT chứa ẩn ở mẫu</option>
+          </select>
+          <button type="button" id="btn-open-rubric-studio" onclick="openRubricStudioModal()" class="shrink-0 h-[42px] px-3 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/45 text-indigo-300 text-xs font-bold flex items-center gap-1.5 active:scale-95 transition" title="Tạo đề, nhập .docx/.pdf hoặc quản lý Kho đề trên máy">
+            <span>📋 Đề &amp; Barem</span>
+          </button>
+        </div>
         <input id="student-name-input" type="text" placeholder="Họ tên học sinh (để trống AI tự đọc từ đầu giấy)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500" />
+        <!-- Mức độ chấm bài (v1.4.0: Thoáng mặc định | Chuẩn mực | Chặt HSG) -->
+        <div class="space-y-1.5 pt-0.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Mức độ chấm bài</span>
+          </div>
+          <div class="em-seg" id="mob-strictness-seg">
+            <button type="button" id="mob-strict-lenient" onclick="setGradingStrictness('lenient')" class="is-on">Thoáng</button>
+            <button type="button" id="mob-strict-standard" onclick="setGradingStrictness('standard')">Chuẩn mực</button>
+            <button type="button" id="mob-strict-strict" onclick="setGradingStrictness('strict')">Chặt (HSG)</button>
+          </div>
+          <p id="mob-strictness-caption" class="text-[11px] text-slate-400 leading-snug">Ưu tiên đúng phương pháp, không trừ nặng lỗi trình bày nhỏ.</p>
+        </div>
       </div>
 
       <!-- Camera / Upload (v0.7: khối nổi trực tiếp trên nền) -->
@@ -284,6 +305,7 @@
               </div>
               <div class="flex items-center gap-1.5 flex-wrap mt-1">
                 <span id="mob-graded-summary-badge" class="hidden text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/35"></span>
+                <span id="mob-strictness-result-chip" class="hidden text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35"></span>
                 <p id="res-meta" class="text-[11px] text-slate-400"></p>
               </div>
             </div>
@@ -685,6 +707,24 @@
   <script>
     const PENDING_OAUTH_KEY = 'edumark_pending_oauth';
     const ACTIVE_GRADE_JOB_KEY = 'edumark_active_grade_job';
+    const GRADING_STRICTNESS_KEY = 'edumark_grading_strictness';
+    const STRICTNESS_META = {
+      lenient: {
+        label: 'Thoáng',
+        caption: 'Ưu tiên đúng phương pháp, không trừ nặng lỗi trình bày nhỏ.',
+        chipCls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+      },
+      standard: {
+        label: 'Chuẩn mực',
+        caption: 'Chấm cân bằng từng bước theo barem phổ thông (trừ 0.25–0.5đ nếu thiếu điều kiện).',
+        chipCls: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+      },
+      strict: {
+        label: 'Chặt (HSG)',
+        caption: 'Chặt chẽ như đề HSG: trừ đủ điểm bước nhảy cóc, thiếu ĐKXĐ hoặc lỗi ký hiệu.',
+        chipCls: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+      },
+    };
     const OPENROUTER_PRESETS = {
       paid: {
         vision_model: 'google/gemini-2.5-flash',
@@ -801,6 +841,31 @@
       document.getElementById('capture-limit-label').textContent = isClass ? 'Tối đa 30 ảnh · Tự tách HS' : 'Tối đa 10 trang / 1 HS';
       document.getElementById('page-max-label').textContent = isClass ? '30' : '10';
       renderPagesTray();
+    }
+
+    function normalizeGradingStrictness(val) {
+      const k = String(val || '').trim().toLowerCase();
+      return Object.prototype.hasOwnProperty.call(STRICTNESS_META, k) ? k : 'lenient';
+    }
+
+    function getGradingStrictness() {
+      try {
+        return normalizeGradingStrictness(localStorage.getItem(GRADING_STRICTNESS_KEY));
+      } catch (_) {
+        return 'lenient';
+      }
+    }
+
+    function setGradingStrictness(mode) {
+      const clean = normalizeGradingStrictness(mode);
+      try { localStorage.setItem(GRADING_STRICTNESS_KEY, clean); } catch (_) {}
+      ['lenient', 'standard', 'strict'].forEach((k) => {
+        const b = document.getElementById(`mob-strict-${k}`);
+        if (b) b.classList.toggle('is-on', k === clean);
+      });
+      const cap = document.getElementById('mob-strictness-caption');
+      if (cap) cap.textContent = STRICTNESS_META[clean].caption;
+      return clean;
     }
 
     function mobEscapeHtml(s) {
@@ -1044,6 +1109,7 @@
 
     async function initApp() {
       detectApkMode();
+      setGradingStrictness(getGradingStrictness());
       if (window.EduMarkLocalStore) {
         await window.EduMarkLocalStore.init();
       }
@@ -2110,6 +2176,7 @@
         const examId = document.getElementById('exam-select').value;
         fd.append('exam_id', examId);
         fd.append('persist', 'false');
+        fd.append('grading_strictness', getGradingStrictness());
 
         // Send custom local rubric_json if exam is custom (not AUTO and not builtin)
         if (window.EduMarkLocalStore && examId && examId !== 'AUTO') {
@@ -2517,7 +2584,11 @@
     }
 
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeMobileLightbox();
+      if (e.key === 'Escape') {
+        closeMobileLightbox();
+        closeGeometryZoomModal();
+        closeRubricStudioModal();
+      }
     });
 
     function buildQuestionPageMap(rec) {
@@ -2824,6 +2895,14 @@
         gradedBadge.textContent = `Đã chấm ${qList.length} câu · ${pageCount} trang`;
         gradedBadge.classList.remove('hidden');
       }
+      const strictChip = document.getElementById('mob-strictness-result-chip');
+      if (strictChip) {
+        const sKey = normalizeGradingStrictness(rec.grading_strictness || getGradingStrictness());
+        const sMeta = STRICTNESS_META[sKey];
+        strictChip.textContent = `Mức chấm: ${sMeta.label}`;
+        strictChip.className = `text-[10px] font-semibold px-2 py-0.5 rounded-full border ${sMeta.chipCls}`;
+        strictChip.classList.remove('hidden');
+      }
 
       const score = rec.final_score != null ? rec.final_score : rec.ai_total_score;
       const hasOverride = rec.final_score != null && Math.abs(Number(rec.final_score) - Number(rec.ai_total_score || 0)) > 0.001;
@@ -3005,16 +3084,42 @@
 
         const header = document.createElement('div');
         header.className = 'flex items-center justify-between gap-2 pb-1.5 border-b border-slate-700/70';
+        const isAdvanced = String(qr.difficulty_level || '').toLowerCase() === 'advanced';
+        const isUnsolved = Boolean(qr.is_unsolved);
         header.innerHTML = `
           <div class="flex items-center gap-1.5 flex-wrap min-w-0">
             <span class="text-xs font-extrabold text-slate-100">${mobEscapeHtml(qr.question_id || 'Câu hỏi')}</span>
             ${pTag ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-700">${mobEscapeHtml(pTag)}</span>` : ''}
+            ${isAdvanced ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/45">⭐ Nâng cao</span>' : ''}
+            ${isUnsolved ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-700/80 text-slate-300 border border-slate-600">⚪ Chưa làm</span>' : ''}
             ${qr.error_propagation_detected ? '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">Chấm nối tiếp</span>' : ''}
             ${qr.needs_review ? '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">⚠ Cần xem</span>' : ''}
           </div>
           <span class="text-xs font-mono font-bold ${qScoreColor} shrink-0">${qEarned.toFixed(2)}/${qMax.toFixed(2)}đ</span>
         `;
         group.appendChild(header);
+
+        const qPagesArr = Array.from(qPageMap.get(String(qr.question_id || '').trim()) || []);
+        const primaryPageNo = qPagesArr.length ? qPagesArr[0] : 1;
+        const matchedExtQ = (rec.extracted_questions || []).find((eq) => String(eq.question_id || '').trim() === String(qr.question_id || '').trim()) || null;
+
+        // Feature #2: Deterministic Vector Geometry Viewer Card + On-Demand Reconstruct
+        if (qr.geometry_diagram && Array.isArray(qr.geometry_diagram.points) && qr.geometry_diagram.points.length >= 2 && window.EduMarkGeometryRenderer) {
+          group.appendChild(buildGeometryViewerCard(qr, primaryPageNo));
+        } else if (hasGeometryCueForQuestion(qr, matchedExtQ) || (Array.isArray(rec.local_pages) && rec.local_pages.length > 0)) {
+          const isGeom = hasGeometryCueForQuestion(qr, matchedExtQ);
+          const geoBar = document.createElement('div');
+          geoBar.className = 'flex items-center justify-end';
+          const reconBtn = document.createElement('button');
+          reconBtn.type = 'button';
+          reconBtn.className = isGeom
+            ? 'px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/45 text-sky-300 text-[11px] font-bold active:scale-95 transition'
+            : 'px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-400 text-[10.5px] font-semibold active:scale-95 transition';
+          reconBtn.textContent = '📐 Dựng lại hình';
+          reconBtn.onclick = () => reconstructQuestionGeometry(qr.question_id, primaryPageNo, reconBtn);
+          geoBar.appendChild(reconBtn);
+          group.appendChild(geoBar);
+        }
 
         const reasons = Array.isArray(qr.review_reasons) ? qr.review_reasons.filter(Boolean) : [];
         if (qr.needs_review || reasons.length > 0) {
@@ -3051,6 +3156,47 @@
           qCmt.className = 'p-2.5 rounded-lg bg-slate-800/75 border border-slate-700/80 text-[11.5px] text-slate-200 leading-relaxed not-italic';
           qCmt.innerHTML = formatStructuredFeedbackHtml(qr.teacher_summary_comment);
           group.appendChild(qCmt);
+        }
+
+        // Feature #3: Collapsible Hints & Suggested Solution (collapsed by default; ONLY shown when non-empty)
+        const hintSteps = Array.isArray(qr.hint_steps) ? qr.hint_steps.map((s) => String(s || '').trim()).filter(Boolean) : [];
+        const suggestedSol = String(qr.suggested_solution || '').trim();
+        if (hintSteps.length > 0 || suggestedSol) {
+          const hintDetails = document.createElement('details');
+          hintDetails.className = 'mob-hint-group rounded-xl border border-indigo-500/35 bg-indigo-950/35 overflow-hidden';
+          hintDetails.open = false;
+
+          const hintSum = document.createElement('summary');
+          hintSum.className = 'cursor-pointer px-3 py-2 flex items-center justify-between gap-2 text-[11.5px] font-bold text-indigo-300 select-none';
+          hintSum.innerHTML = `
+            <span class="flex items-center gap-1.5"><i class="fa-solid fa-chevron-right mob-hint-chevron text-[10px] transition-transform"></i><span>💡 Gợi ý &amp; Hướng dẫn giải</span></span>
+            <span class="text-[10px] font-mono text-slate-400 shrink-0">${hintSteps.length ? (hintSteps.length + ' bước') : 'Lời giải'}</span>
+          `;
+          hintDetails.appendChild(hintSum);
+
+          const hintBody = document.createElement('div');
+          hintBody.className = 'px-3 pb-3 pt-1 space-y-2 text-[11.5px] text-slate-200 leading-relaxed border-t border-indigo-500/20';
+          if (hintSteps.length > 0) {
+            const ol = document.createElement('ol');
+            ol.className = 'list-decimal list-inside space-y-1';
+            hintSteps.forEach((step) => {
+              const li = document.createElement('li');
+              li.innerHTML = formatMathHtml(step);
+              ol.appendChild(li);
+            });
+            hintBody.appendChild(ol);
+          }
+          if (suggestedSol) {
+            const solBox = document.createElement('div');
+            solBox.className = 'p-2.5 rounded-lg bg-slate-900/75 border border-slate-700/80 space-y-1';
+            solBox.innerHTML = `
+              <div class="text-[10.5px] font-bold uppercase tracking-wider text-emerald-300">Hướng dẫn giải chuẩn</div>
+              <div class="text-[11.5px] text-slate-200 leading-relaxed">${formatStructuredFeedbackHtml(suggestedSol)}</div>
+            `;
+            hintBody.appendChild(solBox);
+          }
+          hintDetails.appendChild(hintBody);
+          group.appendChild(hintDetails);
         }
 
         critBox.appendChild(group);
@@ -4063,10 +4209,717 @@
       }
     }
 
+    // ===================== v1.4.0 VECTOR GEOMETRY VIEWER, EXPORT & ON-DEMAND RECONSTRUCT =====================
+    const GEOMETRY_CUE_RE = /tam giác|\\triangle|hình thang|hình bình hành|hình chữ nhật|hình vuông|hình thoi|đường tròn|tâm\s*o|trung điểm|vuông góc|\\perp|song song|\\parallel|tia phân giác|đường cao|\\widehat|tứ giác|cắt nhau tại|đối đỉnh/i;
+    let activeGeomModalSpec = null;
+    let activeGeomModalQid = '';
+    let activeGeomModalZoom = 1;
+    let activeGeomComparePhotoUrl = '';
+
+    function hasGeometryCueForQuestion(qr, extQ) {
+      const parts = [
+        qr && qr.teacher_summary_comment,
+        ...(Array.isArray(qr && qr.criteria_evaluations) ? qr.criteria_evaluations.map((c) => `${c.name || ''} ${c.feedback || ''}`) : []),
+        ...(Array.isArray(extQ && extQ.lines) ? extQ.lines.filter((l) => !l.is_strikethrough && l.line_type !== 'scratch').map((l) => `${l.raw_text || ''} ${l.latex || ''}`) : []),
+      ];
+      return GEOMETRY_CUE_RE.test(parts.join(' '));
+    }
+
+    function buildGeometryViewerCard(qr, pageNo) {
+      const spec = qr.geometry_diagram;
+      const card = document.createElement('div');
+      card.className = 'rounded-xl border border-sky-500/35 bg-slate-950/60 p-2.5 space-y-2';
+
+      const topRow = document.createElement('div');
+      topRow.className = 'flex items-center justify-between gap-2';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'text-[11px] font-bold text-sky-300 truncate';
+      titleSpan.textContent = '📐 ' + ((spec && spec.title) || `Hình dựng vector (${qr.question_id || 'Hình học'})`);
+      topRow.appendChild(titleSpan);
+
+      const redoBtn = document.createElement('button');
+      redoBtn.type = 'button';
+      redoBtn.className = 'text-[10px] font-semibold text-slate-400 hover:text-sky-300 shrink-0';
+      redoBtn.textContent = '↻ Dựng lại';
+      redoBtn.onclick = () => reconstructQuestionGeometry(qr.question_id, pageNo, redoBtn);
+      topRow.appendChild(redoBtn);
+      card.appendChild(topRow);
+
+      const svgHost = document.createElement('div');
+      svgHost.className = 'w-full max-h-72 rounded-xl overflow-hidden border border-slate-700/80 cursor-zoom-in';
+      svgHost.onclick = () => openGeometryZoomModal(qr, pageNo, 'svg');
+      window.EduMarkGeometryRenderer.renderIntoContainer(svgHost, spec, { mode: 'theme' });
+      card.appendChild(svgHost);
+
+      if (spec && spec.notes) {
+        const noteEl = document.createElement('p');
+        noteEl.className = 'text-[10.5px] text-slate-400 leading-snug';
+        noteEl.textContent = spec.notes;
+        card.appendChild(noteEl);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'grid grid-cols-4 gap-1.5';
+
+      const mkBtn = (label, cls, onClick) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = cls;
+        b.textContent = label;
+        b.onclick = onClick;
+        return b;
+      };
+
+      actions.appendChild(mkBtn(
+        '🔍 Phóng to',
+        'py-1.5 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10.5px] font-bold text-slate-100 truncate',
+        () => openGeometryZoomModal(qr, pageNo, 'svg')
+      ));
+      actions.appendChild(mkBtn(
+        '📷 Ảnh gốc',
+        'py-1.5 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10.5px] font-bold text-sky-300 truncate',
+        () => openGeometryZoomModal(qr, pageNo, 'photo')
+      ));
+      actions.appendChild(mkBtn(
+        '⬇ Lưu PNG',
+        'py-1.5 px-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-[10.5px] font-bold text-white truncate',
+        () => exportGeometryDiagramPng(spec, qr.question_id)
+      ));
+      actions.appendChild(mkBtn(
+        'SVG',
+        'py-1.5 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10.5px] font-bold text-slate-200 truncate',
+        () => exportGeometryDiagramSvg(spec, qr.question_id)
+      ));
+
+      card.appendChild(actions);
+      return card;
+    }
+
+    async function exportGeometryDiagramPng(spec, qid) {
+      if (!spec || !window.EduMarkGeometryRenderer) return;
+      try {
+        const pngBlob = await window.EduMarkGeometryRenderer.exportGeometryPngBlob(spec, 800);
+        const safeQ = String(qid || 'HinhHoc').replace(/\s+/g, '_');
+        await downloadOrShareBlob(pngBlob, `EduMark_${safeQ}.png`, 'image/png');
+      } catch (err) {
+        alert('Không thể xuất ảnh PNG: ' + (err && err.message ? err.message : 'Lỗi không xác định'));
+      }
+    }
+
+    async function exportGeometryDiagramSvg(spec, qid) {
+      if (!spec || !window.EduMarkGeometryRenderer) return;
+      try {
+        const svgXml = window.EduMarkGeometryRenderer.serializePrintSvg(spec, 800);
+        const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+        const safeQ = String(qid || 'HinhHoc').replace(/\s+/g, '_');
+        await downloadOrShareBlob(svgBlob, `EduMark_${safeQ}.svg`, 'image/svg+xml');
+      } catch (err) {
+        alert('Không thể xuất file SVG: ' + (err && err.message ? err.message : 'Lỗi không xác định'));
+      }
+    }
+
+    function applyGeometryModalZoom() {
+      const stage = document.getElementById('mob-geom-svg-stage');
+      const img = document.getElementById('mob-geom-photo-img');
+      const pct = document.getElementById('mob-geom-zoom-pct');
+      if (stage) {
+        stage.style.transform = activeGeomModalZoom <= 1.01 ? '' : `scale(${activeGeomModalZoom})`;
+      }
+      if (img) {
+        if (activeGeomModalZoom <= 1.01) {
+          img.style.width = '';
+          img.style.maxWidth = '100%';
+          img.style.maxHeight = '68vh';
+        } else {
+          img.style.width = `${Math.round(activeGeomModalZoom * 100)}%`;
+          img.style.maxWidth = 'none';
+          img.style.maxHeight = 'none';
+        }
+      }
+      if (pct) pct.textContent = `${Math.round(activeGeomModalZoom * 100)}%`;
+    }
+
+    function setGeometryModalView(viewMode) {
+      const isPhoto = viewMode === 'photo';
+      document.getElementById('mob-geom-view-svg').classList.toggle('is-on', !isPhoto);
+      document.getElementById('mob-geom-view-photo').classList.toggle('is-on', isPhoto);
+      document.getElementById('mob-geom-svg-stage').classList.toggle('hidden', isPhoto);
+      document.getElementById('mob-geom-photo-stage').classList.toggle('hidden', !isPhoto);
+      activeGeomModalZoom = 1;
+      applyGeometryModalZoom();
+    }
+
+    async function openGeometryZoomModal(qr, pageNo, initialView) {
+      if (!qr || !qr.geometry_diagram || !window.EduMarkGeometryRenderer) return;
+      activeGeomModalSpec = qr.geometry_diagram;
+      activeGeomModalQid = qr.question_id || 'HinhHoc';
+      activeGeomModalZoom = 1;
+
+      if (activeGeomComparePhotoUrl) {
+        try { URL.revokeObjectURL(activeGeomComparePhotoUrl); } catch (_) {}
+        activeGeomComparePhotoUrl = '';
+      }
+
+      document.getElementById('mob-geom-modal-title').textContent = (qr.geometry_diagram.title || qr.question_id || 'Hình dựng vector');
+      document.getElementById('mob-geom-modal-sub').textContent = `Trang ${Number(pageNo) || 1} · Chạm để phóng to hoặc chuyển sang ảnh gốc`;
+
+      const stage = document.getElementById('mob-geom-svg-stage');
+      window.EduMarkGeometryRenderer.renderIntoContainer(stage, qr.geometry_diagram, { mode: 'theme' });
+
+      const photoImg = document.getElementById('mob-geom-photo-img');
+      const photoEmpty = document.getElementById('mob-geom-photo-empty');
+      if (photoImg) photoImg.classList.add('hidden');
+      if (photoEmpty) photoEmpty.classList.add('hidden');
+
+      if (currentRecord && currentRecord.submission_id && window.EduMarkLocalStore && typeof window.EduMarkLocalStore.getSubmissionThumbBlob === 'function') {
+        try {
+          const thumbInfo = await window.EduMarkLocalStore.getSubmissionThumbBlob(currentRecord.submission_id, pageNo);
+          if (thumbInfo && thumbInfo.blob && photoImg) {
+            activeGeomComparePhotoUrl = URL.createObjectURL(thumbInfo.blob);
+            photoImg.src = activeGeomComparePhotoUrl;
+            photoImg.classList.remove('hidden');
+          } else if (photoEmpty) {
+            photoEmpty.classList.remove('hidden');
+          }
+        } catch (_) {
+          if (photoEmpty) photoEmpty.classList.remove('hidden');
+        }
+      } else if (photoEmpty) {
+        photoEmpty.classList.remove('hidden');
+      }
+
+      setGeometryModalView(initialView === 'photo' ? 'photo' : 'svg');
+      document.getElementById('mob-geometry-zoom-modal').classList.remove('hidden');
+    }
+
+    function closeGeometryZoomModal() {
+      const modal = document.getElementById('mob-geometry-zoom-modal');
+      if (modal) modal.classList.add('hidden');
+      if (activeGeomComparePhotoUrl) {
+        try { URL.revokeObjectURL(activeGeomComparePhotoUrl); } catch (_) {}
+        activeGeomComparePhotoUrl = '';
+      }
+      const img = document.getElementById('mob-geom-photo-img');
+      if (img) img.src = '';
+    }
+
+    function zoomGeometryModal(delta) {
+      activeGeomModalZoom = Math.max(1, Math.min(3.5, Math.round((activeGeomModalZoom + delta) * 100) / 100));
+      applyGeometryModalZoom();
+    }
+
+    function resetGeometryModalZoom() {
+      activeGeomModalZoom = 1;
+      applyGeometryModalZoom();
+    }
+
+    function toggleGeometryModalTapZoom() {
+      activeGeomModalZoom = activeGeomModalZoom > 1.2 ? 1 : 2;
+      applyGeometryModalZoom();
+    }
+
+    function exportActiveGeometryPng() {
+      if (activeGeomModalSpec) exportGeometryDiagramPng(activeGeomModalSpec, activeGeomModalQid);
+    }
+
+    function exportActiveGeometrySvg() {
+      if (activeGeomModalSpec) exportGeometryDiagramSvg(activeGeomModalSpec, activeGeomModalQid);
+    }
+
+    async function reconstructQuestionGeometry(questionId, pageNo, btnEl) {
+      if (!currentRecord || !currentRecord.submission_id) return;
+      if (!window.EduMarkLocalStore || typeof window.EduMarkLocalStore.getSubmissionThumbBlob !== 'function') {
+        alert('Không tìm thấy ảnh gốc trên máy để dựng lại hình.');
+        return;
+      }
+
+      const prevText = btnEl ? btnEl.textContent : '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = '⏳ Đang dựng hình...';
+      }
+
+      try {
+        if (window.EduMarkAccess && typeof window.EduMarkAccess.ensureFreshUserAIToken === 'function') {
+          const fresh = await window.EduMarkAccess.ensureFreshUserAIToken();
+          if (fresh && fresh.ok === false) {
+            alert('⚠️ Phiên AI cá nhân đã hết hạn: ' + (fresh.error || 'Vui lòng đăng nhập lại trong tab Tài khoản.'));
+            switchTab('account');
+            return;
+          }
+        }
+
+        const thumbInfo = await window.EduMarkLocalStore.getSubmissionThumbBlob(currentRecord.submission_id, pageNo);
+        if (!thumbInfo || !thumbInfo.blob) {
+          alert('Ảnh bài làm gốc cho trang này không còn lưu trên máy.');
+          return;
+        }
+
+        const extQ = (currentRecord.extracted_questions || []).find((q) => String(q.question_id || '').trim() === String(questionId || '').trim());
+        const ocrLines = extQ && Array.isArray(extQ.lines) ? extQ.lines : [];
+        const fd = new FormData();
+        fd.append('file', thumbInfo.blob, thumbInfo.source_file || `p${String(pageNo || 1).padStart(2, '0')}.jpg`);
+        fd.append('question_id', String(questionId || ''));
+        fd.append('question_text', ocrLines.map((l) => l.raw_text || l.latex || '').join('\n').slice(0, 1200));
+        fd.append('ocr_lines_json', JSON.stringify(ocrLines));
+        fd.append('persist', 'false');
+
+        const res = await fetch('/api/v1/submissions/reconstruct-geometry', { method: 'POST', body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (res.status === 403 && data.detail && ['E009', 'E010'].includes(data.detail.error_code)) return;
+          const msg = (data.detail && data.detail.message) || data.message || data.detail || 'Không nhận diện được hình vẽ rõ ràng trong ảnh.';
+          if (isCredits402Error(res.status, data, msg)) {
+            showCredits402Banner(msg, 'both');
+            switchTab('account');
+          } else {
+            alert('📐 ' + msg);
+          }
+          return;
+        }
+
+        if (data && data.diagram && Array.isArray(currentRecord.question_results)) {
+          currentRecord.question_results = currentRecord.question_results.map((qr) =>
+            String(qr.question_id || '').trim() === String(questionId || '').trim()
+              ? Object.assign({}, qr, { geometry_diagram: data.diagram })
+              : qr
+          );
+          const updated = await window.EduMarkLocalStore.updateSubmission(currentRecord.submission_id, {
+            question_results: currentRecord.question_results,
+          });
+          if (updated) currentRecord = updated;
+          renderResult(currentRecord);
+        }
+      } catch (err) {
+        alert('Lỗi dựng lại hình: ' + (err && err.message ? err.message : 'Lỗi mạng'));
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = prevText || '📐 Dựng lại hình';
+        }
+      }
+    }
+
+    // ===================== v1.4.0 ON-DEVICE RUBRIC & ANSWER-KEY STUDIO =====================
+    let rubricStudioMode = 'exam_only_presolve'; // 'exam_only_presolve' | 'rubric_with_key' | 'ai_generate'
+    let rubricStudioSource = 'files'; // 'files' | 'text'
+    let rubricStudioSelectedFiles = [];
+    let rubricStudioDraft = null;
+
+    function showRubricStudioFeedback(ok, text) {
+      const box = document.getElementById('rs-feedback');
+      if (!box) return;
+      box.className = ok
+        ? 'p-2.5 rounded-xl text-xs bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
+        : 'p-2.5 rounded-xl text-xs bg-rose-500/15 border border-rose-500/40 text-rose-300';
+      box.textContent = text;
+      box.classList.remove('hidden');
+    }
+
+    function hideRubricStudioFeedback() {
+      const box = document.getElementById('rs-feedback');
+      const c402 = document.getElementById('rs-credits-402-box');
+      if (box) box.classList.add('hidden');
+      if (c402) c402.classList.add('hidden');
+    }
+
+    function openRubricStudioModal(initialTab) {
+      hideRubricStudioFeedback();
+      switchRubricStudioTab(initialTab === 'library' ? 'library' : 'create');
+      document.getElementById('mob-rubric-studio-modal').classList.remove('hidden');
+    }
+
+    function closeRubricStudioModal() {
+      const modal = document.getElementById('mob-rubric-studio-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function switchRubricStudioTab(tabName) {
+      const isLib = tabName === 'library';
+      document.getElementById('rs-tab-create').classList.toggle('is-on', !isLib);
+      document.getElementById('rs-tab-library').classList.toggle('is-on', isLib);
+      document.getElementById('rs-panel-create').classList.toggle('hidden', isLib);
+      document.getElementById('rs-panel-library').classList.toggle('hidden', !isLib);
+      if (isLib) renderRubricLibraryList();
+    }
+
+    function setRubricStudioMode(mode) {
+      rubricStudioMode = mode;
+      document.querySelectorAll('#rs-mode-grid button[data-rsmode]').forEach((b) => {
+        const on = b.dataset.rsmode === mode;
+        b.className = on
+          ? 'p-2.5 rounded-xl border text-left transition bg-indigo-600/20 border-indigo-400'
+          : 'p-2.5 rounded-xl border text-left transition bg-slate-800 border-slate-700';
+      });
+      const isAiGen = mode === 'ai_generate';
+      document.getElementById('rs-upload-text-wrap').classList.toggle('hidden', isAiGen);
+      document.getElementById('rs-aigen-wrap').classList.toggle('hidden', !isAiGen);
+      const btnTxt = document.getElementById('rs-btn-generate-text');
+      if (btnTxt) {
+        btnTxt.textContent = isAiGen
+          ? '✨ AI Soạn đề + Barem + Lời giải'
+          : mode === 'rubric_with_key'
+          ? '✅ Trích xuất Đề & Đáp án sẵn'
+          : '📝 AI Giải sẵn & Chia Barem chuẩn';
+      }
+    }
+
+    function setRubricSourceKind(kind) {
+      rubricStudioSource = kind === 'text' ? 'text' : 'files';
+      document.getElementById('rs-src-files').classList.toggle('is-on', rubricStudioSource === 'files');
+      document.getElementById('rs-src-text').classList.toggle('is-on', rubricStudioSource === 'text');
+      document.getElementById('rs-files-box').classList.toggle('hidden', rubricStudioSource !== 'files');
+      document.getElementById('rs-text-box').classList.toggle('hidden', rubricStudioSource !== 'text');
+    }
+
+    function validateRubricFiles(fileList) {
+      const files = Array.from(fileList || []);
+      const MAX_FILES = 10;
+      const MAX_BYTES = 25 * 1024 * 1024;
+      if (files.length > MAX_FILES) {
+        return { ok: false, error: `Tối đa ${MAX_FILES} file cho mỗi đề thi (bạn chọn ${files.length} file).` };
+      }
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const name = String(f.name || '').toLowerCase();
+        if (/\.doc$/.test(name)) {
+          return { ok: false, error: `File "${f.name}" là định dạng Word .doc cũ chưa hỗ trợ. Vui lòng mở Word chọn Lưu thành .docx hoặc xuất .pdf rồi tải lại.` };
+        }
+        if (f.size > MAX_BYTES) {
+          return { ok: false, error: `File "${f.name}" vượt quá giới hạn 25MB.` };
+        }
+      }
+      return { ok: true, files };
+    }
+
+    function handleRubricFilesChosen(fileList) {
+      hideRubricStudioFeedback();
+      const check = validateRubricFiles(fileList);
+      const sumEl = document.getElementById('rs-files-summary');
+      if (!check.ok) {
+        rubricStudioSelectedFiles = [];
+        const inp = document.getElementById('rs-files-input');
+        if (inp) inp.value = '';
+        if (sumEl) sumEl.classList.add('hidden');
+        showRubricStudioFeedback(false, '⚠️ ' + check.error);
+        return;
+      }
+      rubricStudioSelectedFiles = check.files;
+      if (sumEl) {
+        if (rubricStudioSelectedFiles.length) {
+          const names = rubricStudioSelectedFiles.map((f) => f.name).slice(0, 3).join(', ')
+            + (rubricStudioSelectedFiles.length > 3 ? ` (+${rubricStudioSelectedFiles.length - 3} file)` : '');
+          sumEl.innerHTML = `<span class="truncate">✓ Đã chọn ${rubricStudioSelectedFiles.length} file: ${mobEscapeHtml(names)}</span><button type="button" onclick="clearRubricSelectedFiles()" class="text-rose-300 font-bold shrink-0">Xóa</button>`;
+          sumEl.classList.remove('hidden');
+        } else {
+          sumEl.classList.add('hidden');
+        }
+      }
+    }
+
+    function clearRubricSelectedFiles() {
+      rubricStudioSelectedFiles = [];
+      const inp = document.getElementById('rs-files-input');
+      if (inp) inp.value = '';
+      const sumEl = document.getElementById('rs-files-summary');
+      if (sumEl) sumEl.classList.add('hidden');
+    }
+
+    async function generateLocalRubricDraft() {
+      hideRubricStudioFeedback();
+      const btn = document.getElementById('rs-btn-generate');
+      const btnTxt = document.getElementById('rs-btn-generate-text');
+      const prevLabel = btnTxt ? btnTxt.textContent : '';
+
+      const title = (document.getElementById('rs-title-input').value || '').trim();
+      const grade = parseInt(document.getElementById('rs-grade-select').value || '7', 10) || 7;
+      const totalPoints = parseFloat(document.getElementById('rs-total-input').value || '10') || 10.0;
+
+      if (rubricStudioMode === 'ai_generate') {
+        const topic = (document.getElementById('rs-topic-input').value || '').trim();
+        if (!topic) {
+          showRubricStudioFeedback(false, 'Vui lòng nhập chủ đề / yêu cầu để AI soạn đề.');
+          return;
+        }
+      } else if (rubricStudioSource === 'files') {
+        if (!rubricStudioSelectedFiles.length) {
+          showRubricStudioFeedback(false, 'Vui lòng chọn ít nhất 1 file (.docx, .pdf hoặc ảnh đề thi).');
+          return;
+        }
+      } else {
+        const txt = (document.getElementById('rs-text-input').value || '').trim();
+        if (!txt) {
+          showRubricStudioFeedback(false, 'Vui lòng dán nội dung đề thi vào ô văn bản.');
+          return;
+        }
+      }
+
+      if (btn) btn.disabled = true;
+      if (btnTxt) btnTxt.textContent = '⏳ AI đang phân tích & lập barem chuẩn...';
+
+      try {
+        if (window.EduMarkAccess && typeof window.EduMarkAccess.ensureFreshUserAIToken === 'function') {
+          const fresh = await window.EduMarkAccess.ensureFreshUserAIToken();
+          if (fresh && fresh.ok === false) {
+            showRubricStudioFeedback(false, '⚠️ Phiên AI cá nhân đã hết hạn: ' + (fresh.error || 'Đăng nhập lại trong tab Tài khoản.'));
+            return;
+          }
+        }
+
+        let res;
+        if (rubricStudioMode !== 'ai_generate' && rubricStudioSource === 'files') {
+          const fd = new FormData();
+          rubricStudioSelectedFiles.forEach((f) => fd.append('files', f, f.name));
+          fd.append('title', title);
+          fd.append('grade', String(grade));
+          fd.append('total_points', String(totalPoints));
+          fd.append('extra_notes', (document.getElementById('rs-extra-notes').value || '').trim());
+          fd.append('mode', rubricStudioMode);
+          fd.append('save_immediately', 'false');
+          res = await fetch('/api/v1/exams/generate-from-files', { method: 'POST', body: fd });
+        } else {
+          const payload = {
+            exam_text: rubricStudioMode === 'ai_generate' ? '' : (document.getElementById('rs-text-input').value || '').trim(),
+            title,
+            grade,
+            total_points: totalPoints,
+            mode: rubricStudioMode,
+            question_count: parseInt(document.getElementById('rs-qcount-input').value || '5', 10) || 5,
+            difficulty: document.getElementById('rs-difficulty-select').value || 'mixed',
+            topic: (document.getElementById('rs-topic-input').value || '').trim(),
+            save_immediately: false,
+          };
+          res = await fetch('/api/v1/exams/generate-from-text', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+        }
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (res.status === 403 && data.detail && ['E009', 'E010'].includes(data.detail.error_code)) return;
+          const msg = (data.detail && data.detail.message) || data.message || data.detail || 'Không thể tạo barem lúc này.';
+          if (isCredits402Error(res.status, data, msg)) {
+            const c402 = document.getElementById('rs-credits-402-box');
+            const c402m = document.getElementById('rs-credits-402-msg');
+            if (c402m) c402m.textContent = '⚠️ ' + msg;
+            if (c402) c402.classList.remove('hidden');
+          } else {
+            showRubricStudioFeedback(false, '❌ ' + msg);
+          }
+          return;
+        }
+
+        rubricStudioDraft = Object.assign({
+          exam_id: data.exam_id || ('EX_' + Date.now().toString(36).toUpperCase()),
+          title: data.title || data.exam_title || title || 'Đề thi mới',
+          exam_title: data.exam_title || data.title || title || 'Đề thi mới',
+          source_mode: data.source_mode || rubricStudioMode,
+          is_builtin: false,
+        }, data, { is_builtin: false });
+
+        if (!title && rubricStudioDraft.title) {
+          document.getElementById('rs-title-input').value = rubricStudioDraft.title;
+        }
+        renderRubricDraftPreview();
+        showRubricStudioFeedback(true, `✅ Đã tạo xong ${(rubricStudioDraft.questions || []).length} câu hỏi! Thầy cô có thể chỉnh điểm 0.25đ hoặc lời giải rồi bấm "Lưu trên máy & Chọn chấm ngay".`);
+      } catch (err) {
+        showRubricStudioFeedback(false, '❌ Lỗi kết nối: ' + (err && err.message ? err.message : 'Lỗi mạng'));
+      } finally {
+        if (btn) btn.disabled = false;
+        if (btnTxt) btnTxt.textContent = prevLabel || 'Phân tích & Tạo Barem chuẩn';
+      }
+    }
+
+    function recomputeRubricDraftTotal() {
+      if (!rubricStudioDraft || !Array.isArray(rubricStudioDraft.questions)) return 0;
+      const sum = rubricStudioDraft.questions.reduce((acc, q) => acc + (Number(q.max_score ?? q.total_points) || 0), 0);
+      const rounded = Math.round(sum * 100) / 100;
+      rubricStudioDraft.total_points = rounded;
+      const pill = document.getElementById('rs-preview-total-pill');
+      if (pill) pill.textContent = `${rounded.toFixed(2)}đ`;
+      return rounded;
+    }
+
+    function adjustDraftQuestionPoints(qIdx, delta) {
+      if (!rubricStudioDraft || !Array.isArray(rubricStudioDraft.questions) || !rubricStudioDraft.questions[qIdx]) return;
+      const q = rubricStudioDraft.questions[qIdx];
+      const oldMax = Number(q.max_score ?? q.total_points ?? 1) || 1;
+      const nextMax = Math.max(0.25, Math.round((oldMax + delta) * 4) / 4);
+      q.max_score = nextMax;
+      q.total_points = nextMax;
+      if (Array.isArray(q.criteria) && q.criteria.length > 0) {
+        const critSum = q.criteria.reduce((acc, c) => acc + (Number(c.max_score ?? c.max_points) || 0), 0);
+        if (critSum > 0) {
+          let running = 0;
+          q.criteria.forEach((c, idx) => {
+            const cOld = Number(c.max_score ?? c.max_points) || 0;
+            const scaled = idx === q.criteria.length - 1
+              ? Math.max(0, Math.round((nextMax - running) * 100) / 100)
+              : Math.round((cOld * nextMax / critSum) * 4) / 4;
+            c.max_score = scaled;
+            c.max_points = scaled;
+            running += scaled;
+          });
+        }
+      }
+      renderRubricDraftPreview();
+    }
+
+    function updateDraftQuestionField(qIdx, field, value) {
+      if (!rubricStudioDraft || !Array.isArray(rubricStudioDraft.questions) || !rubricStudioDraft.questions[qIdx]) return;
+      const q = rubricStudioDraft.questions[qIdx];
+      if (field === 'hint_steps') {
+        q.hint_steps = String(value || '').split('\n').map((s) => s.trim()).filter(Boolean);
+      } else {
+        q[field] = value;
+      }
+    }
+
+    function renderRubricDraftPreview() {
+      const box = document.getElementById('rs-preview-box');
+      const list = document.getElementById('rs-preview-questions');
+      const meta = document.getElementById('rs-preview-meta');
+      if (!box || !list || !rubricStudioDraft) return;
+
+      const qs = Array.isArray(rubricStudioDraft.questions) ? rubricStudioDraft.questions : [];
+      recomputeRubricDraftTotal();
+      if (meta) {
+        meta.textContent = `Mã: ${rubricStudioDraft.exam_id} · ${qs.length} câu · Chế độ: ${rubricStudioDraft.source_mode || rubricStudioMode}`;
+      }
+
+      list.innerHTML = '';
+      qs.forEach((q, idx) => {
+        const qMax = Number(q.max_score ?? q.total_points ?? 1);
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-slate-700 bg-slate-900/70 p-3 space-y-2';
+        const critPreview = (Array.isArray(q.criteria) ? q.criteria : []).map((c) =>
+          `<div class="flex items-center justify-between gap-2 text-[10.5px] text-slate-300 bg-slate-800/70 rounded-lg px-2 py-1"><span class="min-w-0 flex-1">${formatMathHtml(c.name || c.criterion_id)}</span><span class="font-mono text-emerald-300 shrink-0">${Number(c.max_score ?? c.max_points ?? 0)}đ</span></div>`
+        ).join('');
+
+        card.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="text-xs font-extrabold text-indigo-300">${mobEscapeHtml(q.question_id || ('Câu ' + (idx + 1)))}</span>
+              <select onchange="updateDraftQuestionField(${idx}, 'difficulty_level', this.value)" class="bg-slate-800 border border-slate-700 rounded-lg px-1.5 py-0.5 text-[10px] text-slate-200">
+                <option value="basic" ${q.difficulty_level === 'basic' ? 'selected' : ''}>Cơ bản</option>
+                <option value="medium" ${q.difficulty_level === 'medium' ? 'selected' : ''}>Khá</option>
+                <option value="advanced" ${q.difficulty_level === 'advanced' ? 'selected' : ''}>⭐ Nâng cao</option>
+              </select>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button type="button" onclick="adjustDraftQuestionPoints(${idx}, -0.25)" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200">-</button>
+              <span class="px-1.5 text-xs font-mono font-extrabold text-emerald-300">${qMax.toFixed(2)}đ</span>
+              <button type="button" onclick="adjustDraftQuestionPoints(${idx}, 0.25)" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200">+</button>
+            </div>
+          </div>
+          <div class="text-xs text-slate-100 leading-relaxed bg-slate-950/60 border border-slate-800 rounded-lg p-2">${formatMathHtml(q.question_text || '')}</div>
+          ${critPreview ? `<div class="space-y-1">${critPreview}</div>` : ''}
+          <div class="space-y-1">
+            <label class="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">Đáp án / Lời giải chuẩn (AI đối chiếu khi chấm):</label>
+            <textarea rows="2" oninput="updateDraftQuestionField(${idx}, 'reference_solution', this.value)" class="w-full bg-slate-800 border border-slate-700 rounded-lg p-2 text-[11px] text-slate-100">${mobEscapeHtml(q.reference_solution || '')}</textarea>
+          </div>
+          <div class="space-y-1">
+            <label class="text-[10px] font-semibold uppercase tracking-wider text-sky-300">Gợi ý từng bước (mỗi dòng 1 ý):</label>
+            <textarea rows="2" oninput="updateDraftQuestionField(${idx}, 'hint_steps', this.value)" class="w-full bg-slate-800 border border-slate-700 rounded-lg p-2 text-[11px] text-slate-100">${mobEscapeHtml((Array.isArray(q.hint_steps) ? q.hint_steps : []).join('\n'))}</textarea>
+          </div>
+        `;
+        list.appendChild(card);
+      });
+
+      box.classList.remove('hidden');
+      renderKaTeXSafe(box, 0);
+    }
+
+    async function saveRubricDraftLocallyAndSelect() {
+      if (!rubricStudioDraft || !window.EduMarkLocalStore) return;
+      const customTitle = (document.getElementById('rs-title-input').value || '').trim();
+      if (customTitle) {
+        rubricStudioDraft.title = customTitle;
+        rubricStudioDraft.exam_title = customTitle;
+      }
+      rubricStudioDraft.is_builtin = false;
+      recomputeRubricDraftTotal();
+
+      const saved = await window.EduMarkLocalStore.saveExam(rubricStudioDraft);
+      await loadLocalExamsDropdown();
+      const sel = document.getElementById('exam-select');
+      if (sel) sel.value = saved.exam_id;
+      refreshStorageMeter();
+      closeRubricStudioModal();
+      alert(`✅ Đã lưu đề "${saved.title}" (${saved.total_points}đ) trên máy và chọn làm barem chấm ngay!`);
+    }
+
+    async function renderRubricLibraryList() {
+      const box = document.getElementById('rs-library-list');
+      if (!box || !window.EduMarkLocalStore) return;
+      const exams = await window.EduMarkLocalStore.listExams();
+      if (!exams.length) {
+        box.innerHTML = '<div class="text-xs text-slate-400 p-4 text-center">Chưa có đề nào lưu trên máy.</div>';
+        return;
+      }
+      const curSelected = document.getElementById('exam-select')?.value || 'AUTO';
+      box.innerHTML = '';
+      exams.forEach((ex) => {
+        const isAuto = ex.exam_id === 'AUTO';
+        const isBuiltin = Boolean(ex.is_builtin) || isAuto || ex.exam_id === 'TOAN9_01';
+        const isSel = ex.exam_id === curSelected;
+        const qCount = Array.isArray(ex.questions) ? ex.questions.length : 0;
+        const row = document.createElement('div');
+        row.className = 'rounded-xl border p-3 space-y-2 ' + (isSel ? 'border-indigo-400 bg-indigo-600/15' : 'border-slate-700 bg-slate-900/70');
+        row.innerHTML = `
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-xs font-bold text-slate-100 truncate">${mobEscapeHtml(ex.title || ex.exam_title || ex.exam_id)}</p>
+              <p class="text-[10.5px] font-mono text-slate-400 mt-0.5">${mobEscapeHtml(ex.exam_id)} · ${isAuto ? 'Tự động' : `${qCount} câu · ${Number(ex.total_points || 10)}đ`}${isBuiltin ? ' · Mặc định' : ' · Lưu trên máy'}</p>
+            </div>
+            ${isSel ? '<span class="em-chip em-chip-green !h-5 !px-2 !text-[10px] shrink-0">Đang chọn</span>' : ''}
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="selectLocalExamFromLibrary('${mobEscapeHtml(ex.exam_id)}')" class="flex-1 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold">Chọn chấm</button>
+            ${!isBuiltin ? `<button type="button" onclick="editLocalExamFromLibrary('${mobEscapeHtml(ex.exam_id)}')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-[11px] font-semibold">Sửa</button>` : ''}
+            ${!isBuiltin ? `<button type="button" onclick="deleteLocalExamFromLibrary('${mobEscapeHtml(ex.exam_id)}')" class="px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 border border-rose-700/60 text-rose-300 text-[11px] font-semibold">Xóa</button>` : ''}
+          </div>
+        `;
+        box.appendChild(row);
+      });
+    }
+
+    async function selectLocalExamFromLibrary(examId) {
+      await loadLocalExamsDropdown();
+      const sel = document.getElementById('exam-select');
+      if (sel) sel.value = examId;
+      closeRubricStudioModal();
+    }
+
+    async function editLocalExamFromLibrary(examId) {
+      if (!window.EduMarkLocalStore) return;
+      const ex = await window.EduMarkLocalStore.getExam(examId);
+      if (!ex) return;
+      rubricStudioDraft = JSON.parse(JSON.stringify(ex));
+      document.getElementById('rs-title-input').value = ex.title || ex.exam_title || '';
+      document.getElementById('rs-total-input').value = ex.total_points || 10;
+      switchRubricStudioTab('create');
+      renderRubricDraftPreview();
+    }
+
+    async function deleteLocalExamFromLibrary(examId) {
+      if (!examId || examId === 'AUTO' || !window.EduMarkLocalStore) return;
+      if (!confirm(`Xóa đề "${examId}" khỏi bộ nhớ máy?`)) return;
+      await window.EduMarkLocalStore.deleteExam(examId);
+      await loadLocalExamsDropdown();
+      await renderRubricLibraryList();
+      refreshStorageMeter();
+    }
+
     // v0.7: Sáng/Tối dùng chung hợp đồng localStorage['theme'] với Desktop (static/theme.js)
     function toggleThemeMobile() {
       const isDark = window.emSetTheme(window.emIsDark() ? 'light' : 'dark');
       syncMobileDarkIcon(isDark);
+      if (window.EduMarkGeometryRenderer && typeof window.EduMarkGeometryRenderer.refreshAllThemeSvgs === 'function') {
+        window.EduMarkGeometryRenderer.refreshAllThemeSvgs();
+      }
     }
     function syncMobileDarkIcon(isDark) {
       const icon = document.getElementById('mob-dark-icon');
@@ -4150,6 +5003,195 @@
       <button type="button" onclick="stepMobileLightbox(-1)" class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-semibold"><i class="fa-solid fa-chevron-left mr-1"></i>Trang trước</button>
       <span id="mob-lb-counter" class="text-xs font-mono text-slate-300">1 / 1</span>
       <button type="button" onclick="stepMobileLightbox(1)" class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-semibold">Trang sau<i class="fa-solid fa-chevron-right ml-1"></i></button>
+    </div>
+  </div>
+
+  <!-- Vector Geometry Zoom & Compare Modal (v1.4.0) -->
+  <div id="mob-geometry-zoom-modal" class="hidden fixed inset-0 bg-black/95 z-50 flex flex-col">
+    <div class="flex items-center justify-between gap-2 px-4 py-3 bg-slate-950/95 border-b border-slate-800 shrink-0">
+      <div class="min-w-0">
+        <p id="mob-geom-modal-title" class="text-xs font-bold text-white truncate">Hình dựng vector</p>
+        <p id="mob-geom-modal-sub" class="text-[10px] text-slate-400 truncate">Chạm ảnh hoặc nút +/- để phóng to</p>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" onclick="zoomGeometryModal(-0.35)" class="w-9 h-9 rounded-lg bg-slate-800 text-white text-sm font-bold" title="Thu nhỏ">-</button>
+        <button type="button" onclick="resetGeometryModalZoom()" id="mob-geom-zoom-pct" class="px-2 h-9 rounded-lg bg-slate-800 text-slate-200 text-xs font-mono font-bold">100%</button>
+        <button type="button" onclick="zoomGeometryModal(0.35)" class="w-9 h-9 rounded-lg bg-slate-800 text-white text-sm font-bold" title="Phóng to">+</button>
+        <button type="button" onclick="closeGeometryZoomModal()" class="w-9 h-9 rounded-lg bg-rose-600/90 text-white text-sm ml-1" title="Đóng"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+    </div>
+    <div class="px-4 py-2 bg-slate-950/90 border-b border-slate-800 shrink-0">
+      <div class="max-w-md mx-auto em-seg">
+        <button type="button" id="mob-geom-view-svg" onclick="setGeometryModalView('svg')" class="is-on">📐 Hình dựng vector</button>
+        <button type="button" id="mob-geom-view-photo" onclick="setGeometryModalView('photo')">📷 So sánh ảnh gốc</button>
+      </div>
+    </div>
+    <div id="mob-geom-viewport" class="flex-1 overflow-auto flex items-center justify-center p-3">
+      <div id="mob-geom-svg-stage" onclick="toggleGeometryModalTapZoom()" class="w-full max-w-md aspect-square rounded-2xl overflow-hidden border border-slate-700 bg-slate-900 cursor-zoom-in transition-transform origin-top"></div>
+      <div id="mob-geom-photo-stage" class="hidden w-full max-w-md flex flex-col items-center gap-2">
+        <img id="mob-geom-photo-img" src="" alt="Ảnh gốc bài làm" onclick="toggleGeometryModalTapZoom()" class="max-w-full max-h-[68vh] object-contain rounded-xl border border-slate-700 cursor-zoom-in" />
+        <p id="mob-geom-photo-empty" class="hidden text-xs text-slate-400 text-center py-8">Không có ảnh gốc lưu trên máy cho câu này.</p>
+      </div>
+    </div>
+    <div class="flex items-center justify-between gap-2 px-4 py-3 bg-slate-950/95 border-t border-slate-800 shrink-0">
+      <button type="button" onclick="exportActiveGeometryPng()" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">
+        <i class="fa-solid fa-download mr-1.5"></i>Lưu ảnh PNG
+      </button>
+      <button type="button" onclick="exportActiveGeometrySvg()" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-bold">
+        SVG
+      </button>
+    </div>
+  </div>
+
+  <!-- 100% On-Device Rubric & Answer-Key Studio Modal (v1.4.0) -->
+  <div id="mob-rubric-studio-modal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-3">
+    <div class="em-card border border-slate-700 w-full max-w-lg max-h-[92vh] rounded-t-3xl sm:rounded-2xl flex flex-col overflow-hidden">
+      <div class="flex items-center justify-between gap-2 px-4 py-3.5 border-b border-slate-800 shrink-0">
+        <div>
+          <h3 class="text-sm font-extrabold text-slate-100"><i class="fa-solid fa-file-signature mr-1.5 text-indigo-400"></i>Đề thi &amp; Barem (Lưu trên máy)</h3>
+          <p class="text-[11px] text-slate-400">Hỗ trợ ảnh, PDF, Word (.docx) hoặc AI tạo đề — lưu cục bộ trên máy</p>
+        </div>
+        <button type="button" onclick="closeRubricStudioModal()" class="w-8 h-8 rounded-lg bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div class="px-4 pt-3 shrink-0">
+        <div class="em-seg">
+          <button type="button" id="rs-tab-create" onclick="switchRubricStudioTab('create')" class="is-on"><i class="fa-solid fa-wand-magic-sparkles"></i> Tạo mới</button>
+          <button type="button" id="rs-tab-library" onclick="switchRubricStudioTab('library')"><i class="fa-solid fa-folder-open"></i> Kho đề trên máy</button>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-y-auto px-4 py-3 space-y-3 custom-scrollbar">
+        <div id="rs-feedback" class="hidden p-2.5 rounded-xl text-xs"></div>
+
+        <!-- Credits 402 quick recovery inside Studio -->
+        <div id="rs-credits-402-box" class="hidden rounded-xl bg-amber-500/15 border border-amber-500/50 p-3 space-y-2">
+          <p id="rs-credits-402-msg" class="text-xs text-amber-200 font-semibold leading-snug"></p>
+          <div class="grid grid-cols-1 gap-1.5">
+            <button type="button" onclick="closeRubricStudioModal(); applyOpenRouterFreePresetAndSave();" class="w-full py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold">🆓 Dùng model :free (OpenRouter $0)</button>
+            <button type="button" onclick="closeRubricStudioModal(); switchToFreeGeminiKeyFlow();" class="w-full py-2 rounded-lg bg-sky-600 text-white text-xs font-bold">✨ Chuyển sang Google Gemini Key miễn phí</button>
+          </div>
+        </div>
+
+        <!-- TAB 1: CREATE / EDIT RUBRIC -->
+        <div id="rs-panel-create" class="space-y-3">
+          <!-- 3 Studio Modes -->
+          <div class="grid grid-cols-1 gap-1.5" id="rs-mode-grid">
+            <button type="button" data-rsmode="exam_only_presolve" onclick="setRubricStudioMode('exam_only_presolve')" class="p-2.5 rounded-xl border text-left transition bg-indigo-600/20 border-indigo-400">
+              <div class="text-xs font-bold text-slate-100">📝 Chỉ có Đề thi (AI tự giải sẵn &amp; chia barem)</div>
+              <div class="text-[10.5px] text-slate-400 mt-0.5">Tải ảnh / PDF / .docx đề thi hoặc dán văn bản — AI tự lập lời giải chuẩn 0.25đ</div>
+            </button>
+            <button type="button" data-rsmode="rubric_with_key" onclick="setRubricStudioMode('rubric_with_key')" class="p-2.5 rounded-xl border text-left transition bg-slate-800 border-slate-700">
+              <div class="text-xs font-bold text-slate-100">✅ Có Đề + Đáp án / Barem sẵn</div>
+              <div class="text-[10.5px] text-slate-400 mt-0.5">Giữ nguyên thang điểm &amp; đáp án chính xác của giáo viên</div>
+            </button>
+            <button type="button" data-rsmode="ai_generate" onclick="setRubricStudioMode('ai_generate')" class="p-2.5 rounded-xl border text-left transition bg-slate-800 border-slate-700">
+              <div class="text-xs font-bold text-slate-100">✨ AI tự soạn Đề + Đáp án theo chủ đề</div>
+              <div class="text-[10.5px] text-slate-400 mt-0.5">Nhập chủ đề, số câu &amp; độ khó — sinh trọn bộ đề, barem và lời giải</div>
+            </button>
+          </div>
+
+          <!-- Metadata row -->
+          <div class="grid grid-cols-12 gap-2">
+            <div class="col-span-6 space-y-1">
+              <label for="rs-title-input" class="text-[10.5px] font-semibold text-slate-400">Tên đề thi</label>
+              <input id="rs-title-input" type="text" placeholder="VD: Kiểm tra 45p Đại số 7" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500" />
+            </div>
+            <div class="col-span-3 space-y-1">
+              <label for="rs-grade-select" class="text-[10.5px] font-semibold text-slate-400">Lớp</label>
+              <select id="rs-grade-select" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100">
+                <option value="6">Lớp 6</option>
+                <option value="7" selected>Lớp 7</option>
+                <option value="8">Lớp 8</option>
+                <option value="9">Lớp 9</option>
+                <option value="10">Lớp 10</option>
+                <option value="11">Lớp 11</option>
+                <option value="12">Lớp 12</option>
+              </select>
+            </div>
+            <div class="col-span-3 space-y-1">
+              <label for="rs-total-input" class="text-[10.5px] font-semibold text-slate-400">Thang điểm</label>
+              <input id="rs-total-input" type="number" step="0.5" min="1" max="100" value="10" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2 py-2 text-xs font-mono text-slate-100 text-center" />
+            </div>
+          </div>
+
+          <!-- Input Block for exam_only_presolve & rubric_with_key -->
+          <div id="rs-upload-text-wrap" class="space-y-2.5">
+            <div class="em-seg">
+              <button type="button" id="rs-src-files" onclick="setRubricSourceKind('files')" class="is-on"><i class="fa-solid fa-file-arrow-up"></i> Tải file (.docx / PDF / Ảnh)</button>
+              <button type="button" id="rs-src-text" onclick="setRubricSourceKind('text')"><i class="fa-solid fa-align-left"></i> Dán văn bản</button>
+            </div>
+
+            <div id="rs-files-box" class="space-y-2">
+              <label for="rs-files-input" class="cursor-pointer block rounded-xl border-2 border-dashed border-slate-700 hover:border-indigo-500 bg-slate-800/60 p-4 text-center transition">
+                <i class="fa-solid fa-cloud-arrow-up text-xl text-indigo-400 mb-1 block"></i>
+                <span class="text-xs font-bold text-slate-100 block">Chọn file Word (.docx), PDF hoặc Ảnh đề thi</span>
+                <span class="text-[10.5px] text-slate-400 block mt-0.5">Tối đa 10 file · Mỗi file &le; 25MB (tự đọc công thức Word OMML)</span>
+                <input id="rs-files-input" type="file" multiple accept=".docx,.pdf,image/*,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf" class="sr-only" onchange="handleRubricFilesChosen(this.files)" />
+              </label>
+              <div id="rs-files-summary" class="hidden text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/35 rounded-xl px-3 py-2 flex items-center justify-between gap-2"></div>
+              <input id="rs-extra-notes" type="text" placeholder="Ghi chú thêm cho AI (tuỳ chọn, VD: Câu 4 chia 2 ý a, b...)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" />
+            </div>
+
+            <div id="rs-text-box" class="hidden space-y-1">
+              <label for="rs-text-input" class="text-[11px] font-semibold text-slate-400">Dán nội dung đề thi (và đáp án nếu có):</label>
+              <textarea id="rs-text-input" rows="5" placeholder="Câu 1 (2đ): Tính giá trị biểu thức...&#10;Câu 2 (3đ): Tìm x biết..." class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500"></textarea>
+            </div>
+          </div>
+
+          <!-- Input Block for ai_generate -->
+          <div id="rs-aigen-wrap" class="hidden space-y-2.5">
+            <div class="space-y-1">
+              <label for="rs-topic-input" class="text-[11px] font-semibold text-slate-400">Chủ đề / Yêu cầu sinh đề:</label>
+              <textarea id="rs-topic-input" rows="3" placeholder="VD: Kiểm tra giữa kỳ 1 Toán 7 — Số hữu tỉ, luỹ thừa, giá trị tuyệt đối và 1 bài chứng minh hai tam giác bằng nhau" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500"></textarea>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div class="space-y-1">
+                <label for="rs-qcount-input" class="text-[10.5px] font-semibold text-slate-400">Số câu hỏi</label>
+                <input id="rs-qcount-input" type="number" min="1" max="15" value="5" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-2 text-xs font-mono text-slate-100 text-center" />
+              </div>
+              <div class="space-y-1">
+                <label for="rs-difficulty-select" class="text-[10.5px] font-semibold text-slate-400">Độ khó</label>
+                <select id="rs-difficulty-select" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100">
+                  <option value="mixed" selected>Phân hoá chuẩn (Cơ bản → Nâng cao)</option>
+                  <option value="basic">Cơ bản</option>
+                  <option value="medium">Khá / Trung bình</option>
+                  <option value="advanced">Nâng cao / HSG</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <button type="button" id="rs-btn-generate" onclick="generateLocalRubricDraft()" class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow">
+            <i class="fa-solid fa-wand-magic-sparkles"></i>
+            <span id="rs-btn-generate-text">Phân tích &amp; Tạo Barem chuẩn</span>
+          </button>
+
+          <!-- Editable KaTeX Preview Box -->
+          <div id="rs-preview-box" class="hidden space-y-3 pt-2 border-t border-slate-800">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-extrabold text-emerald-300"><i class="fa-solid fa-check-circle mr-1"></i>Xem trước &amp; Chỉnh sửa Barem</p>
+                <p id="rs-preview-meta" class="text-[11px] font-mono text-slate-400 mt-0.5"></p>
+              </div>
+              <span id="rs-preview-total-pill" class="em-chip em-chip-green !h-6 !px-2.5 !text-[11px] font-mono">10.00đ</span>
+            </div>
+            <div id="rs-preview-questions" class="space-y-2.5"></div>
+            <button type="button" id="rs-btn-save-select" onclick="saveRubricDraftLocallyAndSelect()" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg">
+              <i class="fa-solid fa-floppy-disk"></i> Lưu trên máy &amp; Chọn chấm ngay
+            </button>
+          </div>
+        </div>
+
+        <!-- TAB 2: LOCAL EXAM LIBRARY -->
+        <div id="rs-panel-library" class="hidden space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Danh sách Đề &amp; Barem trên máy</span>
+            <button type="button" onclick="renderRubricLibraryList()" class="text-xs text-indigo-400 hover:underline"><i class="fa-solid fa-rotate mr-1"></i>Làm mới</button>
+          </div>
+          <div id="rs-library-list" class="space-y-2"></div>
+        </div>
+      </div>
     </div>
   </div>
 </body>

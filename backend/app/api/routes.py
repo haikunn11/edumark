@@ -36,7 +36,12 @@ from backend.app.models.schemas import (
     TeacherReviewRequest,
 )
 from backend.app.services.agent1_ocr import OCRApiError, OCRLowConfidenceError, vision_agent
-from backend.app.services.agent2_grader import fit_result_to_max, match_student_questions_to_rubric, reasoning_agent
+from backend.app.services.agent2_grader import (
+    fit_result_to_max,
+    match_student_questions_to_rubric,
+    normalize_grading_strictness,
+    reasoning_agent,
+)
 from backend.app.services.batch import export_to_excel
 from backend.app.services.folder_reassembler import (
     ALLOWED_IMAGE_EXTS,
@@ -46,8 +51,14 @@ from backend.app.services.folder_reassembler import (
     normalize_question_id,
     zip_sorted_output_folder,
 )
+from backend.app.services.geometry_builder import extract_geometry_diagram_from_image
 from backend.app.services.math_verifier import verify_question_math
-from backend.app.services.rubric_builder import extract_rubric_from_files, extract_rubric_from_text
+from backend.app.services.rubric_builder import (
+    DOCX_MAX_COMPRESSED_BYTES,
+    extract_rubric_from_files,
+    extract_rubric_from_text,
+    validate_docx_bytes,
+)
 from backend.app.services.student_clusterer import (
     grade_smart_folder_multistudent,
     zip_directory_recursive,
@@ -95,13 +106,18 @@ class FolderPathGradeRequest(BaseModel):
     folder_path: str
     exam_id: str = "AUTO"
     student_name: str = "Học sinh ẩn danh"
+    grading_strictness: str = "lenient"
 
 
 class GenerateRubricTextRequest(BaseModel):
-    exam_text: str
+    exam_text: str = ""
     title: str = ""
     grade: int = 7
     total_points: float = 10.0
+    mode: str = "exam_only_presolve"
+    question_count: int = 5
+    difficulty: str = "mixed"
+    topic: str = ""
     save_immediately: bool = True
 
 
@@ -638,6 +654,70 @@ def _seed_default_exams() -> None:
 _seed_default_exams()
 
 
+def _validate_rubric_upload_file(file: UploadFile, content: bytes) -> None:
+    """
+    Kiểm tra an toàn file tải lên cho Rubric Studio (v1.4.0):
+    - Chấp nhận JPEG, PNG, WEBP, PDF, và Word `.docx` (kể cả `application/octet-stream`/rỗng từ iOS Safari).
+    - Từ chối file Word cũ `.doc` (theo đuôi hoặc OLE2 magic `\\xd0\\xcf\\x11\\xe0`) bằng thông báo rõ ràng.
+    - Giới hạn `<= 25MB` mỗi file + kiểm tra ZIP bomb (`<= 25MB` giải nén, `<= 500` entries) cho `.docx`.
+    """
+    content_type = (file.content_type or "").lower().strip()
+    filename = os.path.basename(file.filename or "")
+    low_name = filename.lower()
+
+    if len(content) == 0:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "E001", "message": "File tải lên bị rỗng (0 bytes)."},
+        )
+    if len(content) > DOCX_MAX_COMPRESSED_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={"error_code": "E003", "message": "Dung lượng file vượt quá giới hạn 25MB."},
+        )
+
+    # Chặn legacy .doc (OLE2)
+    if (low_name.endswith(".doc") and not low_name.endswith(".docx")) or content[:4] == b"\xd0\xcf\x11\xe0":
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error_code": "E001",
+                "message": "Định dạng Word cũ (.doc) chưa được hỗ trợ. Vui lòng mở file bằng Word hoặc Google Docs, chọn 'Lưu dưới dạng .docx' rồi tải lên lại.",
+            },
+        )
+
+    is_docx_mime = content_type in (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/octet-stream",
+        "",
+    )
+    if low_name.endswith(".docx") or (
+        content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    ):
+        if not is_docx_mime and content_type not in ("application/zip", "application/x-zip-compressed"):
+            raise HTTPException(
+                status_code=400,
+                detail={"error_code": "E001", "message": "Định dạng MIME không khớp tệp Word .docx."},
+            )
+        try:
+            validate_docx_bytes(content, filename=filename or "exam.docx")
+        except ValueError as exc:
+            status_c = 413 if "25MB" in str(exc) else 400
+            err_c = "E003" if status_c == 413 else "E001"
+            raise HTTPException(status_code=status_c, detail={"error_code": err_c, "message": str(exc)})
+        return
+
+    allowed_types = ("image/jpeg", "image/png", "image/jpg", "image/webp", "application/pdf")
+    if content_type not in allowed_types and not low_name.endswith((".jpg", ".jpeg", ".png", ".webp", ".pdf")):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error_code": "E001",
+                "message": "Định dạng file không hỗ trợ. Chỉ chấp nhận ảnh (JPEG, PNG, WEBP), PDF hoặc Word (.docx).",
+            },
+        )
+
+
 def _validate_upload_image_or_pdf(file: UploadFile, content: bytes) -> None:
     content_type = (file.content_type or "").lower()
     filename = (file.filename or "").lower()
@@ -660,13 +740,17 @@ def _validate_upload_image_or_pdf(file: UploadFile, content: bytes) -> None:
 
 
 @router.get("/health")
-def health_check() -> dict:
-    return {
-        "status": "ok",
-        "service": "EduMark AI Backbone",
-        "version": settings.VERSION,
-        "db_ok": db.ping(),
-    }
+def health_check():
+    db_ok = db.ping()
+    return JSONResponse(
+        status_code=200 if db_ok else 503,
+        content={
+            "status": "ok" if db_ok else "degraded",
+            "service": "EduMark AI Backbone",
+            "version": settings.VERSION,
+            "db_ok": db_ok,
+        },
+    )
 
 
 @router.get("/system/mobile-access")
@@ -987,14 +1071,26 @@ async def generate_exam_rubric_from_files(
     grade: int = Form(7),
     total_points: float = Form(10.0),
     extra_notes: str = Form(""),
+    mode: str = Form("exam_only_presolve"),
     save_immediately: bool = Form(True),
     _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> ExamRubric:
-    """Chụp / Tải lên ảnh hoặc PDF Đề thi (& Đáp án) -> AI trích xuất thành 1 Biểu điểm chuẩn cố định cho cả lớp."""
+    """Chụp / Tải lên ảnh, PDF hoặc Word (.docx) Đề thi (& Đáp án) -> AI tạo Biểu điểm chuẩn (0 SQLite khi save_immediately=false)."""
+    if not files:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "E001", "message": "Vui lòng chọn ít nhất 1 tệp ảnh, PDF hoặc Word (.docx)."},
+        )
+    if len(files) > 10:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "E001", "message": "Hỗ trợ tối đa 10 tệp cho một đề thi."},
+        )
+
     files_data: list[tuple[str, bytes]] = []
     for f in files:
         content = await f.read()
-        _validate_upload_image_or_pdf(f, content)
+        _validate_rubric_upload_file(f, content)
         files_data.append((os.path.basename(f.filename or "exam.jpg"), content))
 
     secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
@@ -1006,13 +1102,17 @@ async def generate_exam_rubric_from_files(
             grade=grade,
             total_points=total_points,
             extra_notes=extra_notes,
+            mode=mode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error_code": "E001", "message": _redact_secret(str(exc), secret_val)})
     except Exception as exc:
+        safe_msg = _redact_secret(str(exc), secret_val)
+        if _is_credits_402_error(safe_msg):
+            raise HTTPException(status_code=402, detail={"error_code": "E_CREDITS_402", "message": safe_msg})
         raise HTTPException(
             status_code=503,
-            detail={"error_code": "E008", "message": f"Không thể trích xuất biểu điểm từ đề thi: {_redact_secret(str(exc), secret_val)}"},
+            detail={"error_code": "E008", "message": f"Không thể trích xuất biểu điểm từ đề thi: {safe_msg}"},
         )
 
     if save_immediately:
@@ -1026,7 +1126,7 @@ def generate_exam_rubric_from_text(
     req: GenerateRubricTextRequest,
     _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> ExamRubric:
-    """Tạo Biểu điểm chuẩn cố định từ văn bản Đề thi / Đáp án do giáo viên dán vào."""
+    """Tạo Biểu điểm chuẩn từ văn bản Đề thi/Đáp án hoặc AI tự soạn đề (`mode='ai_generate'`)."""
     secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     try:
         rubric = extract_rubric_from_text(
@@ -1034,13 +1134,20 @@ def generate_exam_rubric_from_text(
             title=req.title,
             grade=req.grade,
             total_points=req.total_points,
+            mode=req.mode,
+            question_count=req.question_count,
+            difficulty=req.difficulty,
+            topic=req.topic,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error_code": "E001", "message": _redact_secret(str(exc), secret_val)})
     except Exception as exc:
+        safe_msg = _redact_secret(str(exc), secret_val)
+        if _is_credits_402_error(safe_msg):
+            raise HTTPException(status_code=402, detail={"error_code": "E_CREDITS_402", "message": safe_msg})
         raise HTTPException(
             status_code=503,
-            detail={"error_code": "E008", "message": f"Không thể tạo biểu điểm từ văn bản: {_redact_secret(str(exc), secret_val)}"},
+            detail={"error_code": "E008", "message": f"Không thể tạo biểu điểm từ văn bản: {safe_msg}"},
         )
 
     if req.save_immediately:
@@ -1071,6 +1178,11 @@ def list_submissions(
 def _resolve_rubric(exam_id: str, rubric_json: str = "") -> ExamRubric:
     raw_rj = (rubric_json or "").strip()
     if raw_rj:
+        if len(raw_rj.encode("utf-8")) > 512 * 1024:
+            raise HTTPException(
+                status_code=413,
+                detail={"error_code": "E003", "message": "Biểu điểm rubric_json vượt quá giới hạn tối đa 512KB."},
+            )
         try:
             return ExamRubric.model_validate_json(raw_rj)
         except Exception as exc:
@@ -1094,12 +1206,14 @@ async def grade_submission(
     student_name: str = Form("Học sinh ẩn danh"),
     persist: bool = Form(True),
     rubric_json: str = Form(""),
+    grading_strictness: str = Form("lenient"),
     _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> SubmissionGradingRecord:
     """Tải lên 1 ảnh bài thi và chạy qua Pipeline AI tự động (hỗ trợ persist=false không ghi đĩa/SQLite)."""
     image_bytes = await file.read()
     _validate_upload_image_or_pdf(file, image_bytes)
     rubric = _resolve_rubric(exam_id, rubric_json)
+    strictness = normalize_grading_strictness(grading_strictness)
     page_name = os.path.basename(file.filename or "p01.jpg")
     secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
 
@@ -1111,6 +1225,7 @@ async def grade_submission(
             student_name=student_name,
             persist=persist,
             page_filenames=[page_name],
+            grading_strictness=strictness,
         )
     except OCRLowConfidenceError as exc:
         raise HTTPException(status_code=422, detail={"error_code": "E004", "message": _redact_secret(str(exc), secret_val)})
@@ -1133,6 +1248,7 @@ async def grade_multipage_submission(
     student_name: str = Form("Học sinh ẩn danh"),
     persist: bool = Form(True),
     rubric_json: str = Form(""),
+    grading_strictness: str = Form("lenient"),
     _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> SubmissionGradingRecord:
     """Chấm 1 bài làm viết tay gồm nhiều trang chụp từ App (1..10 ảnh; hỗ trợ persist=false stateless)."""
@@ -1156,6 +1272,7 @@ async def grade_multipage_submission(
         page_filenames.append(os.path.basename(f.filename or f"p{idx:02d}.jpg"))
 
     rubric = _resolve_rubric(exam_id, rubric_json)
+    strictness = normalize_grading_strictness(grading_strictness)
     secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
 
     try:
@@ -1166,6 +1283,7 @@ async def grade_multipage_submission(
             student_name=student_name,
             persist=persist,
             page_filenames=page_filenames,
+            grading_strictness=strictness,
         )
     except OCRLowConfidenceError as exc:
         raise HTTPException(status_code=422, detail={"error_code": "E004", "message": _redact_secret(str(exc), secret_val)})
@@ -1188,6 +1306,7 @@ async def grade_folder_upload(
     student_name: str = Form("Học sinh ẩn danh"),
     persist: bool = Form(True),
     rubric_json: str = Form(""),
+    grading_strictness: str = Form("lenient"),
     _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> SubmissionGradingRecord:
     """
@@ -1221,6 +1340,7 @@ async def grade_folder_upload(
         )
 
     rubric = _resolve_rubric(exam_id, rubric_json)
+    strictness = normalize_grading_strictness(grading_strictness)
     secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     try:
         record = await run_in_threadpool(
@@ -1229,6 +1349,7 @@ async def grade_folder_upload(
             rubric=rubric,
             student_name=student_name,
             persist=persist,
+            grading_strictness=strictness,
         )
     except OCRLowConfidenceError as exc:
         raise HTTPException(status_code=422, detail={"error_code": "E004", "message": _redact_secret(str(exc), secret_val)})
@@ -1264,8 +1385,14 @@ def grade_folder_path(
         raise HTTPException(status_code=400, detail={"error_code": "E001", "message": str(exc)})
 
     rubric = _resolve_rubric(req.exam_id)
+    strictness = normalize_grading_strictness(req.grading_strictness)
     try:
-        record = grade_student_folder(files_data=files_data, rubric=rubric, student_name=req.student_name)
+        record = grade_student_folder(
+            files_data=files_data,
+            rubric=rubric,
+            student_name=req.student_name,
+            grading_strictness=strictness,
+        )
     except OCRLowConfidenceError as exc:
         raise HTTPException(status_code=422, detail={"error_code": "E004", "message": str(exc)})
     except OCRApiError as exc:
@@ -1284,6 +1411,7 @@ async def grade_folder_smart_upload(
     exam_id: str = Form("AUTO"),
     persist: bool = Form(True),
     rubric_json: str = Form(""),
+    grading_strictness: str = Form("lenient"),
     _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ) -> SmartFolderBatchResult:
     """
@@ -1318,6 +1446,7 @@ async def grade_folder_smart_upload(
         )
 
     rubric = _resolve_rubric(exam_id, rubric_json)
+    strictness = normalize_grading_strictness(grading_strictness)
     secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     try:
         batch_res = await run_in_threadpool(
@@ -1325,6 +1454,7 @@ async def grade_folder_smart_upload(
             files_data=files_data,
             rubric=rubric,
             persist=persist,
+            grading_strictness=strictness,
         )
     except OCRLowConfidenceError as exc:
         raise HTTPException(status_code=422, detail={"error_code": "E004", "message": _redact_secret(str(exc), secret_val)})
@@ -1341,6 +1471,86 @@ async def grade_folder_smart_upload(
     return batch_res
 
 
+# --- v1.4.0 Stateless On-Demand Vector Geometry Reconstruction (0 SQLite, 0 disk) ---
+@router.post("/submissions/reconstruct-geometry")
+async def reconstruct_geometry_diagram(
+    file: UploadFile = File(...),
+    question_id: str = Form("Câu 1"),
+    question_text: str = Form(""),
+    ocr_lines_json: str = Form(""),
+    persist: bool = Form(False),
+    _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
+):
+    """
+    Dựng lại hình vẽ Hình học từ ảnh trang bài làm thành đặc tả vector `GeometryDiagramSpec` an toàn (0 SQLite, 0 đĩa).
+    Mobile gửi ảnh nén từ IndexedDB + ngữ cảnh OCR câu hỏi, nhận JSON vector để render SVG cục bộ & lưu trên máy.
+    """
+    image_bytes = await file.read()
+    _validate_upload_image_or_pdf(file, image_bytes)
+    if len(image_bytes) > 25 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail={"error_code": "E003", "message": "Dung lượng ảnh dựng hình vượt quá 25MB."},
+        )
+
+    ctx_parts: list[str] = []
+    if (question_text or "").strip():
+        ctx_parts.append(question_text.strip())
+    if (ocr_lines_json or "").strip():
+        try:
+            parsed_lines = json.loads(ocr_lines_json)
+            if isinstance(parsed_lines, list):
+                for item in parsed_lines[:40]:
+                    if isinstance(item, str) and item.strip():
+                        ctx_parts.append(item.strip())
+                    elif isinstance(item, dict):
+                        if item.get("is_strikethrough") or str(item.get("line_type") or "").lower() == "scratch":
+                            continue
+                        txt = str(item.get("raw_text") or item.get("latex") or "").strip()
+                        if txt:
+                            ctx_parts.append(txt)
+        except Exception:
+            pass
+
+    context_text = "\n".join(ctx_parts)
+    secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
+    try:
+        diagram, _ = await run_in_threadpool(
+            extract_geometry_diagram_from_image,
+            image_bytes=image_bytes,
+            question_id=(question_id or "Câu 1").strip(),
+            context_text=context_text,
+        )
+    except OCRApiError as exc:
+        safe_msg = _redact_secret(str(exc), secret_val)
+        http_status = 402 if exc.error_code == "E_CREDITS_402" else (429 if exc.error_code == "E006" else 503)
+        raise HTTPException(status_code=http_status, detail={"error_code": exc.error_code, "message": safe_msg})
+    except Exception as exc:
+        safe_msg = _redact_secret(str(exc), secret_val)
+        if _is_credits_402_error(safe_msg):
+            raise HTTPException(status_code=402, detail={"error_code": "E_CREDITS_402", "message": safe_msg})
+        raise HTTPException(status_code=503, detail={"error_code": "E008", "message": f"Không thể dựng lại hình: {safe_msg}"})
+
+    if diagram is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "E004",
+                "message": "Không nhận diện được hình vẽ hình học rõ ràng trên trang ảnh này để dựng lại.",
+            },
+        )
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "ok": True,
+            "question_id": (question_id or "Câu 1").strip(),
+            "diagram": diagram.model_dump(mode="json"),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 # --- v1.3.1 Stateless RAM Async Grading Jobs (ZERO SQLite, ZERO disk) ---
 @router.post("/submissions/grade-multipage-async", status_code=202)
 async def grade_multipage_submission_async(
@@ -1349,6 +1559,7 @@ async def grade_multipage_submission_async(
     student_name: str = Form("Học sinh ẩn danh"),
     persist: bool = Form(False),
     rubric_json: str = Form(""),
+    grading_strictness: str = Form("lenient"),
     _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ):
     """
@@ -1376,6 +1587,7 @@ async def grade_multipage_submission_async(
         page_filenames.append(os.path.basename(f.filename or f"p{idx:02d}.jpg"))
 
     rubric = _resolve_rubric(exam_id, rubric_json)
+    strictness = normalize_grading_strictness(grading_strictness)
     secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     provider_hint = _ai_ctx.config.provider if _ai_ctx.config else ""
     worker_ctx = contextvars.copy_context()
@@ -1395,6 +1607,7 @@ async def grade_multipage_submission_async(
                     job_id, st, pct, det, done_p, tot_p
                 ),
                 cancel_event=cancel_ev,
+                grading_strictness=strictness,
             )
             _finish_stateless_job_success(job_id, record.model_dump(mode="json"))
         except Exception as exc:
@@ -1412,6 +1625,7 @@ async def grade_folder_smart_upload_async(
     exam_id: str = Form("AUTO"),
     persist: bool = Form(False),
     rubric_json: str = Form(""),
+    grading_strictness: str = Form("lenient"),
     _ai_ctx: AIRequestContext = Depends(bind_ai_request_context),
 ):
     """
@@ -1445,6 +1659,7 @@ async def grade_folder_smart_upload_async(
         )
 
     rubric = _resolve_rubric(exam_id, rubric_json)
+    strictness = normalize_grading_strictness(grading_strictness)
     secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     provider_hint = _ai_ctx.config.provider if _ai_ctx.config else ""
     worker_ctx = contextvars.copy_context()
@@ -1462,6 +1677,7 @@ async def grade_folder_smart_upload_async(
                     job_id, st, pct, det, done_p, tot_p
                 ),
                 cancel_event=cancel_ev,
+                grading_strictness=strictness,
             )
             _finish_stateless_job_success(job_id, batch_res.model_dump(mode="json"))
         except Exception as exc:
@@ -1574,8 +1790,13 @@ def grade_folder_smart_path(
         raise HTTPException(status_code=400, detail={"error_code": "E001", "message": str(exc)})
 
     rubric = _resolve_rubric(req.exam_id)
+    strictness = normalize_grading_strictness(req.grading_strictness)
     try:
-        batch_res = grade_smart_folder_multistudent(files_data=files_data, rubric=rubric)
+        batch_res = grade_smart_folder_multistudent(
+            files_data=files_data,
+            rubric=rubric,
+            grading_strictness=strictness,
+        )
     except OCRLowConfidenceError as exc:
         raise HTTPException(status_code=422, detail={"error_code": "E004", "message": str(exc)})
     except OCRApiError as exc:

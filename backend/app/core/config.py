@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -10,7 +11,7 @@ _DATA_DIR = os.path.join(_BACKEND_DIR, "data")
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "EduMark AI - Hệ thống Chấm bài Tự động Thông minh"
-    VERSION: str = "1.3.2"
+    VERSION: str = "1.4.0"
     API_V1_STR: str = "/api/v1"
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "local")
 
@@ -43,11 +44,38 @@ class Settings(BaseSettings):
     PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "")
 
     # Storage, Database & Cache Settings
+    DATA_DIR: str = _DATA_DIR
     UPLOAD_DIR: str = os.path.join(_DATA_DIR, "uploads")
-    DB_PATH: str = os.getenv("EDUMARK_DB_PATH", os.path.join(_DATA_DIR, "edumark.db"))
+    DATABASE_URL: str = ""
+    DB_SSL_MODE: str = ""
+    DB_POOL_MIN: int = 1
+    DB_POOL_MAX: int = 10
+    DB_STATEMENT_TIMEOUT_MS: int = 15000
+    DB_LOCK_TIMEOUT_MS: int = 5000
+    DB_ENCRYPTION_KEY: str = Field(
+        default="",
+        validation_alias=AliasChoices("EDUMARK_DB_ENCRYPTION_KEY", "DB_ENCRYPTION_KEY"),
+    )
+    DB_ENCRYPTION_KEY_PREV: str = Field(
+        default="",
+        validation_alias=AliasChoices("EDUMARK_DB_ENCRYPTION_KEY_PREV", "DB_ENCRYPTION_KEY_PREV"),
+    )
+    REQUIRE_POSTGRES: bool = False
+    ALLOW_SQLITE_IN_PROD: bool = False
+    ALLOW_PLAINTEXT_SECRETS_IN_PROD: bool = False
+    DB_PATH: str = Field(
+        default=os.path.join(_DATA_DIR, "edumark.db"),
+        validation_alias=AliasChoices("EDUMARK_DB_PATH", "DB_PATH"),
+    )
     CACHE_TTL_SECONDS: int = 86400  # 24 giờ
     USE_REDIS: bool = False
     REDIS_URL: str = "redis://localhost:6379/0"
+
+    @field_validator("DB_PATH", mode="after")
+    @classmethod
+    def _default_blank_db_path(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        return cleaned or os.path.join(_DATA_DIR, "edumark.db")
 
     # Quality Gate thresholds
     BLUR_THRESHOLD: float = 80.0
@@ -65,5 +93,5 @@ class Settings(BaseSettings):
 
 settings = Settings()
 os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-if settings.DB_PATH != ":memory:":
+if not settings.DATABASE_URL and settings.DB_PATH != ":memory:":
     os.makedirs(os.path.dirname(os.path.abspath(settings.DB_PATH)), exist_ok=True)

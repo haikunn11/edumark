@@ -1,5 +1,5 @@
-const CACHE_NAME = 'edumark-pwa-v1.3.2';
-const LEGACY_CACHES = ['edumark-pwa-v0.7.0', 'edumark-pwa-v0.9.0', 'edumark-pwa-v1.2.0', 'edumark-pwa-v1.3.0', 'edumark-pwa-v1.3.1'];
+const CACHE_NAME = 'edumark-pwa-v1.4.0';
+const LEGACY_CACHES = ['edumark-pwa-v0.7.0', 'edumark-pwa-v0.9.0', 'edumark-pwa-v1.2.0', 'edumark-pwa-v1.3.0', 'edumark-pwa-v1.3.1', 'edumark-pwa-v1.3.2'];
 const APP_SHELL = [
   '/app',
   '/install',
@@ -8,6 +8,7 @@ const APP_SHELL = [
   '/static/theme.js',
   '/static/device-client.js',
   '/static/local-store.js',
+  '/static/geometry-renderer.js',
   '/static/icons/icon-180.png',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png',

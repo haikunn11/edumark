@@ -31,9 +31,9 @@ client = TestClient(app)
 # 1. Version v1.3.2 & Scientific Zero-Flattery Prompt Rules
 # ==============================================================================
 def test_v132_01_version_and_scientific_zero_flattery_prompts(monkeypatch):
-    assert settings.VERSION == "1.3.2"
-    assert client.get("/health").json()["version"] == "1.3.2"
-    assert client.get("/api/v1/health").json()["version"] == "1.3.2"
+    assert settings.VERSION == "1.4.0"
+    assert client.get("/health").json()["version"] == "1.4.0"
+    assert client.get("/api/v1/health").json()["version"] == "1.4.0"
 
     # Quy tắc văn phong khoa học & cấm nịnh nọt xuất hiện rõ trong rule chung và cả 4 prompt Agent 2
     for forbidden in ("rất tốt", "xuất sắc", "tuyệt vời", "đáng khen", "khích lệ"):

@@ -33,7 +33,7 @@ from backend.app.services.agent1_ocr import (
     is_blank_or_default_student_name,
     vision_agent,
 )
-from backend.app.services.agent2_grader import reasoning_agent
+from backend.app.services.agent2_grader import normalize_grading_strictness, reasoning_agent
 from backend.app.services.math_verifier import verify_question_math
 from backend.app.services.pipeline import _estimate_cost_usd, _VND_PER_USD, build_record_pages
 from backend.app.services.preprocessor import preprocessor
@@ -233,6 +233,7 @@ def grade_student_folder(
     student_name: str = "Học sinh ẩn danh",
     max_workers: int = 2,
     persist: bool = True,
+    grading_strictness: str = "lenient",
 ) -> SubmissionGradingRecord:
     """
     Chế độ A: 1 Folder = 1 học sinh nhiều trang lộn xộn.
@@ -245,6 +246,7 @@ def grade_student_folder(
     if not files_data:
         raise ValueError("Danh sách ảnh trong folder không được rỗng.")
 
+    strictness = normalize_grading_strictness(grading_strictness)
     t_total_start = time.perf_counter()
     ctx = get_ai_request_context()
     is_user_override = bool(ctx is not None and ctx.config is not None)
@@ -425,16 +427,31 @@ def grade_student_folder(
     exam_title = rubric.title
 
     if rubric.exam_id == "AUTO" or not rubric.questions:
-        exam_title, question_results = reasoning_agent.grade_auto_rubric_multi(
-            reassembled_questions,
-            mv_map=mv_map,
-        )
+        try:
+            exam_title, question_results = reasoning_agent.grade_auto_rubric_multi(
+                reassembled_questions,
+                mv_map=mv_map,
+                grading_strictness=strictness,
+            )
+        except TypeError:
+            exam_title, question_results = reasoning_agent.grade_auto_rubric_multi(
+                reassembled_questions,
+                mv_map=mv_map,
+            )
     else:
-        question_results, _ = reasoning_agent.grade_with_exam_rubric(
-            reassembled_questions,
-            rubric,
-            mv_map=mv_map,
-        )
+        try:
+            question_results, _ = reasoning_agent.grade_with_exam_rubric(
+                reassembled_questions,
+                rubric,
+                mv_map=mv_map,
+                grading_strictness=strictness,
+            )
+        except TypeError:
+            question_results, _ = reasoning_agent.grade_with_exam_rubric(
+                reassembled_questions,
+                rubric,
+                mv_map=mv_map,
+            )
 
     grading_ms = int(round((time.perf_counter() - t_grade_start) * 1000))
     grader_usage = (
@@ -510,6 +527,7 @@ def grade_student_folder(
         ai_total_score=total_ai_score,
         total_points=total_possible,
         final_score=total_ai_score,
+        grading_strictness=strictness,
         needs_teacher_review=needs_review,
         created_at=datetime.now(timezone.utc).isoformat(),
     )
