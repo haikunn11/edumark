@@ -1,0 +1,112 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: edumark-vps-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-edumark}
+      POSTGRES_USER: ${POSTGRES_USER:-edumark_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.vps}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    volumes:
+      - edumark_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-edumark_app} -d ${POSTGRES_DB:-edumark}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - edumark_net
+
+  edumark-api:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: edumark-vps-api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-edumark_app}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.vps}@db:5432/${POSTGRES_DB:-edumark}
+      DB_SSL_MODE: disable
+      DB_POOL_MIN: ${DB_POOL_MIN:-2}
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-15000}
+      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-5000}
+      REQUIRE_POSTGRES: "true"
+      EDUMARK_DB_ENCRYPTION_KEY: ${EDUMARK_DB_ENCRYPTION_KEY:?Set EDUMARK_DB_ENCRYPTION_KEY in .env.vps}
+      EDUMARK_DB_ENCRYPTION_KEY_PREV: ${EDUMARK_DB_ENCRYPTION_KEY_PREV:-}
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:?Set ADMIN_API_TOKEN in .env.vps}
+      PUBLIC_BASE_URL: https://${APP_DOMAIN:?Set APP_DOMAIN in .env.vps}
+      CORS_ORIGINS: https://${APP_DOMAIN:?Set APP_DOMAIN in .env.vps},https://${ADMIN_DOMAIN:?Set ADMIN_DOMAIN in .env.vps}
+      TRUST_PROXY_HEADERS: "true"
+      AI_PROVIDER: ${AI_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      PUBLIC_APK_DOWNLOAD_URL: ${PUBLIC_APK_DOWNLOAD_URL:-}
+    volumes:
+      - edumark_data:/app/backend/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - edumark_net
+
+  edumark-admin:
+    build:
+      context: ../../admin-portal
+      dockerfile: Dockerfile
+    container_name: edumark-vps-admin
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - edumark_net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: edumark-vps-caddy
+    restart: unless-stopped
+    depends_on:
+      edumark-api:
+        condition: service_healthy
+      edumark-admin:
+        condition: service_healthy
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN in .env.vps}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?Set ADMIN_DOMAIN in .env.vps}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL in .env.vps}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edumark_net
+
+networks:
+  edumark_net:
+    driver: bridge
+
+volumes:
+  edumark_pgdata:
+  edumark_data:
+  caddy_data:
+  caddy_config:

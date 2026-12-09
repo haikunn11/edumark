@@ -1,0 +1,140 @@
+{
+	email {$ACME_EMAIL}
+}
+
+# ==============================================================================
+# 1. TEACHER DOMAIN (PWA /app, /install, Grading & Mobile OAuth APIs ONLY)
+#    All Admin & destructive management routes are blocked at the edge (403).
+#    Go RE2-safe matchers only (no PCRE negative lookahead).
+# ==============================================================================
+{$APP_DOMAIN} {
+	encode gzip zstd
+
+	request_body {
+		max_size 60MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	@root_exact path /
+	redir @root_exact /app 302
+
+	# Block Admin Hub, Server Provider Account CRUD/Logs, legacy /config/key,
+	# LAN mobile-access discovery, bulk-delete & server-local folder grading paths.
+	# Intentionally keeps open: GET /api/v1/config/key-status,
+	# GET /api/v1/auth/providers/catalog, /api/v1/auth/providers/{openrouter,gemini}/callback,
+	# /api/v1/auth/mobile/*, DELETE /api/v1/submissions/jobs/*.
+	@blocked_admin_paths path \
+		/api/v1/admin /api/v1/admin/* \
+		/api/v1/auth/providers/accounts /api/v1/auth/providers/accounts/* \
+		/api/v1/auth/providers/logs /api/v1/auth/providers/logs/* \
+		/api/v1/auth/providers/oauth/start /api/v1/auth/providers/oauth/start/* \
+		/api/v1/config/key /api/v1/config/key/ \
+		/api/v1/system/mobile-access /api/v1/system/mobile-access/* \
+		/api/v1/submissions/bulk-delete /api/v1/submissions/bulk-delete/* \
+		/api/v1/submissions/grade-folder-path /api/v1/submissions/grade-folder-path/* \
+		/api/v1/submissions/grade-folder-smart-path /api/v1/submissions/grade-folder-smart-path/*
+
+	@blocked_exam_delete {
+		method DELETE
+		path /api/v1/exams/*
+	}
+
+	@blocked_sub_delete {
+		method DELETE
+		path /api/v1/submissions/*
+		not path /api/v1/submissions/jobs/*
+	}
+
+	@blocked_sub_patch {
+		method PATCH
+		path_regexp ^/api/v1/submissions/[^/]+/?$
+	}
+
+	@blocked_gb_delete {
+		method DELETE
+		path /api/v1/gradebooks/*
+	}
+
+	@blocked_gb_patch {
+		method PATCH
+		path_regexp ^/api/v1/gradebooks/[^/]+/?$
+	}
+
+	handle @blocked_admin_paths {
+		header Content-Type "application/json"
+		respond `{"detail":{"error_code":"E007","message":"Trang quản trị không khả dụng trên tên miền Giáo viên."}}` 403
+	}
+	handle @blocked_exam_delete {
+		header Content-Type "application/json"
+		respond `{"detail":{"error_code":"E007","message":"Thao tác xóa đề chỉ cho phép trên cổng Quản trị."}}` 403
+	}
+	handle @blocked_sub_delete {
+		header Content-Type "application/json"
+		respond `{"detail":{"error_code":"E007","message":"Thao tác xóa bài nộp chỉ cho phép trên cổng Quản trị."}}` 403
+	}
+	handle @blocked_sub_patch {
+		header Content-Type "application/json"
+		respond `{"detail":{"error_code":"E007","message":"Thao tác sửa bài nộp quản trị chỉ cho phép trên cổng Quản trị."}}` 403
+	}
+	handle @blocked_gb_delete {
+		header Content-Type "application/json"
+		respond `{"detail":{"error_code":"E007","message":"Thao tác xóa sổ điểm chỉ cho phép trên cổng Quản trị."}}` 403
+	}
+	handle @blocked_gb_patch {
+		header Content-Type "application/json"
+		respond `{"detail":{"error_code":"E007","message":"Thao tác sửa sổ điểm quản trị chỉ cho phép trên cổng Quản trị."}}` 403
+	}
+
+	handle {
+		reverse_proxy edumark-api:8000 {
+			flush_interval -1
+		}
+	}
+}
+
+# ==============================================================================
+# 2. ADMIN PORTAL DOMAIN (Separate Standalone SPA + 1-Hop Direct /api/v1/*)
+#    1-hop routing preserves exact client IP in rightmost X-Forwarded-For hop.
+# ==============================================================================
+{$ADMIN_DOMAIN} {
+	encode gzip zstd
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+
+	# Optional Defense-in-Depth: uncomment to restrict Admin Portal by static IP or Basic Auth:
+	# @denied_admin_ip not remote_ip 203.0.113.10 198.51.100.0/24
+	# respond @denied_admin_ip "Forbidden" 403
+	#
+	# basic_auth /* {
+	# 	admin $2a$14$REPLACE_WITH_CADDY_HASH_PASSWORD_OUTPUT
+	# }
+
+	@admin_api path /api/v1/* /health
+	handle @admin_api {
+		request_body {
+			max_size 160MB
+		}
+		header Cache-Control "no-store"
+		reverse_proxy edumark-api:8000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy edumark-admin:8080
+	}
+}

@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>EduMark AI — Admin Portal</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Toast Container -->
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Rate Limit Cooldown Banner (429) -->
+  <div id="rate-limit-banner" class="global-alert global-alert-danger hidden" role="alert">
+    <span id="rate-limit-text">Quá nhiều lần xác thực thất bại. Vui lòng chờ 60 giây trước khi thử lại.</span>
+  </div>
+
+  <!-- Login Gate View -->
+  <section id="login-view" class="login-view">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="36" height="36" fill="none">
+            <rect width="36" height="36" rx="9" fill="#3382BF"/>
+            <path d="M9.5 9.5H23.5V13.2H13.5V16.2H21.2V19.8H13.5V22.8H23.5V26.5H9.5V9.5Z" fill="#FFFFFF"/>
+            <path d="M27.2 6.8L28.3 9.7L31.2 10.8L28.3 11.9L27.2 14.8L26.1 11.9L23.2 10.8L26.1 9.7L27.2 6.8Z" fill="#F6AF2F"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="login-title">EduMark AI Admin</h1>
+          <p class="login-subtitle">Cổng quản trị bảo mật độc lập (Zero-CDN · Session-Only)</p>
+        </div>
+      </div>
+
+      <div id="login-status-box" class="alert-box alert-info hidden" role="status"></div>
+
+      <form id="login-form" class="form-stack" autocomplete="off">
+        <label class="field-group" for="admin-token-input">
+          <span class="field-label">Admin API Token (<code>X-Admin-Token</code>)</span>
+          <div class="input-action-row">
+            <input
+              id="admin-token-input"
+              name="admin_token"
+              type="password"
+              class="input"
+              placeholder="Nhập ADMIN_API_TOKEN của máy chủ..."
+              autocomplete="off"
+              spellcheck="false"
+              required
+            >
+            <button type="button" id="toggle-token-vis-btn" class="btn btn-ghost btn-sm" aria-label="Hiện hoặc ẩn token">Hiện</button>
+          </div>
+        </label>
+        <p class="field-hint">
+          Token chỉ lưu trong <code>sessionStorage</code> của tab này và tự xóa khi đóng tab hoặc đăng xuất.
+        </p>
+        <button type="submit" id="login-submit-btn" class="btn btn-primary btn-full">
+          Xác thực &amp; Mở cổng Quản trị
+        </button>
+      </form>
+
+      <div class="login-footer">
+        <span class="muted-text">Tách biệt hoàn toàn với cổng Giáo viên</span>
+        <button type="button" id="login-theme-btn" class="btn btn-ghost btn-sm">Giao diện</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Authenticated App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Điều hướng quản trị">
+      <div class="sidebar-header">
+        <div class="brand-mark brand-mark-sm" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <rect width="36" height="36" rx="9" fill="#3382BF"/>
+            <path d="M9.5 9.5H23.5V13.2H13.5V16.2H21.2V19.8H13.5V22.8H23.5V26.5H9.5V9.5Z" fill="#FFFFFF"/>
+            <path d="M27.2 6.8L28.3 9.7L31.2 10.8L28.3 11.9L27.2 14.8L26.1 11.9L23.2 10.8L26.1 9.7L27.2 6.8Z" fill="#F6AF2F"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <strong>EduMark AI</strong>
+          <span>Admin Portal</span>
+        </div>
+        <button type="button" id="sidebar-close-btn" class="icon-btn mobile-only" aria-label="Đóng menu">✕</button>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebar-nav">
+        <button type="button" class="nav-item active" data-module="overview">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+              <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+              <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+            </svg>
+          </span>
+          <span>Tổng quan &amp; DB</span>
+        </button>
+
+        <button type="button" class="nav-item" data-module="security">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            </svg>
+          </span>
+          <span>Chính sách &amp; IP</span>
+        </button>
+
+        <button type="button" class="nav-item" data-module="keys">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="7.5" cy="15.5" r="4.5"/>
+              <path d="M21 2l-9.6 9.6"/>
+              <path d="M15.5 7.5L19 11"/>
+              <path d="M18 5l2.5 2.5"/>
+            </svg>
+          </span>
+          <span>Access Keys</span>
+        </button>
+
+        <button type="button" class="nav-item" data-module="devices">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="5" y="2" width="14" height="20" rx="2"/>
+              <line x1="12" y1="18" x2="12.01" y2="18"/>
+            </svg>
+          </span>
+          <span>Thiết bị (Devices)</span>
+        </button>
+
+        <button type="button" class="nav-item" data-module="audit">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="8" y1="13" x2="16" y2="13"/>
+              <line x1="8" y1="17" x2="13" y2="17"/>
+            </svg>
+          </span>
+          <span>Audit Logs</span>
+        </button>
+
+        <button type="button" class="nav-item" data-module="data">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <ellipse cx="12" cy="5" rx="9" ry="3"/>
+              <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
+              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+            </svg>
+          </span>
+          <span>Dữ liệu, APK &amp; AI</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-meta">
+          <span class="muted-text">IP quản trị:</span>
+          <code id="sidebar-caller-ip">—</code>
+        </div>
+        <button type="button" id="logout-btn" class="btn btn-danger-outline btn-full btn-sm">
+          Đăng xuất phiên
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="sidebar-open-btn" class="icon-btn mobile-only" aria-label="Mở menu">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="3" y1="6" x2="21" y2="6"/>
+              <line x1="3" y1="12" x2="21" y2="12"/>
+              <line x1="3" y1="18" x2="21" y2="18"/>
+            </svg>
+          </button>
+          <div>
+            <h2 id="page-title" class="page-title">Tổng quan &amp; Bảo mật PostgreSQL</h2>
+            <p id="page-subtitle" class="page-subtitle">Giám sát trạng thái cơ sở dữ liệu, mã hóa và truy cập hệ thống</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="topbar-health-pill" class="pill pill-neutral">Đang kiểm tra...</span>
+          <button type="button" id="refresh-current-btn" class="btn btn-secondary btn-sm">Làm mới</button>
+          <button type="button" id="theme-toggle-btn" class="btn btn-ghost btn-sm" aria-label="Đổi chế độ Sáng/Tối">Sáng / Tối</button>
+        </div>
+      </header>
+
+      <!-- Local Dev Warning Banner -->
+      <div id="local-dev-banner" class="local-banner hidden" role="status">
+        <strong>Chế độ Local chưa đặt ADMIN_API_TOKEN:</strong>
+        <span>Cổng quản trị đang mở không cần mật khẩu trên môi trường phát triển. Bắt buộc đặt <code>ADMIN_API_TOKEN</code> trước khi triển khai VPS.</span>
+      </div>
+
+      <main class="content">
+        <!-- MODULE 1: OVERVIEW & POSTGRESQL SECURITY -->
+        <section id="module-overview" class="module-panel">
+          <div class="grid-4" id="overview-security-cards"></div>
+          <div class="grid-6" id="overview-kpi-grid"></div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3>Chính sách bảo mật đang áp dụng</h3>
+                <button type="button" id="ov-goto-security-btn" class="btn btn-ghost btn-sm">Chỉnh sửa</button>
+              </div>
+              <div id="overview-policy-summary" class="kv-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Trạng thái AI Server</h3>
+                <button type="button" id="ov-goto-ai-btn" class="btn btn-ghost btn-sm">Quản lý AI</button>
+              </div>
+              <div id="overview-ai-summary" class="kv-list"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Nhật ký truy cập gần đây</h3>
+              <button type="button" id="ov-goto-audit-btn" class="btn btn-ghost btn-sm">Xem toàn bộ</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thời gian</th>
+                    <th>Hành động</th>
+                    <th>IP</th>
+                    <th>Thiết bị</th>
+                    <th>Đường dẫn</th>
+                    <th>Chi tiết</th>
+                  </tr>
+                </thead>
+                <tbody id="overview-recent-logs-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- MODULE 2: SECURITY POLICY & IP FIREWALL -->
+        <section id="module-security" class="module-panel hidden">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Chính sách truy cập toàn hệ thống</h3>
+                <p class="card-desc">Kiểm soát tường lửa IP, giới hạn thiết bị, yêu cầu Access Key và link tải APK dự phòng.</p>
+              </div>
+            </div>
+            <form id="security-settings-form" class="form-grid">
+              <label class="field-group">
+                <span class="field-label">Chế độ lọc IP (<code>ip_check_mode</code>)</span>
+                <select id="sec-ip-mode" class="input">
+                  <option value="off">Tắt (off — Mở tự do)</option>
+                  <option value="blacklist">Blacklist (Chặn IP trong danh sách chặn)</option>
+                  <option value="whitelist">Whitelist (Chỉ cho phép IP trong danh sách cho phép)</option>
+                </select>
+              </label>
+
+              <label class="field-group">
+                <span class="field-label">Số thiết bị tối đa toàn cục (<code>global_max_devices</code>)</span>
+                <input id="sec-global-max-devices" type="number" min="1" max="10000" class="input" value="50">
+              </label>
+
+              <label class="field-group span-2">
+                <span class="field-label">Link tải APK dự phòng (<code>public_apk_url</code>, tùy chọn)</span>
+                <input id="sec-public-apk-url" type="url" class="input" placeholder="https://...">
+              </label>
+
+              <div class="switch-grid span-2">
+                <label class="checkbox-card">
+                  <input id="sec-allow-loopback" type="checkbox">
+                  <span>
+                    <strong>Bỏ qua kiểm tra cho Localhost</strong>
+                    <small>Cho phép 127.0.0.1 / ::1 truy cập không bị chặn</small>
+                  </span>
+                </label>
+
+                <label class="checkbox-card">
+                  <input id="sec-device-limit-enabled" type="checkbox">
+                  <span>
+                    <strong>Bật giới hạn số thiết bị</strong>
+                    <small>Áp dụng hạn mức thiết bị toàn cục và theo Access Key</small>
+                  </span>
+                </label>
+
+                <label class="checkbox-card">
+                  <input id="sec-require-access-key" type="checkbox">
+                  <span>
+                    <strong>Bắt buộc Access Key giáo viên</strong>
+                    <small>Yêu cầu mã truy cập hợp lệ trên /app trước khi chấm bài</small>
+                  </span>
+                </label>
+
+                <label class="checkbox-card">
+                  <input id="sec-require-device-approval" type="checkbox">
+                  <span>
+                    <strong>Duyệt thủ công thiết bị mới</strong>
+                    <small>Thiết bị mới ở trạng thái Chờ duyệt cho tới khi Admin phê duyệt</small>
+                  </span>
+                </label>
+
+                <label class="checkbox-card checkbox-card-accent">
+                  <input id="sec-auto-whitelist-caller" type="checkbox" checked>
+                  <span>
+                    <strong>Tự động đưa IP quản trị vào Whitelist</strong>
+                    <small>Chống tự khóa phiên khi bật chế độ Whitelist</small>
+                  </span>
+                </label>
+              </div>
+
+              <div class="form-actions span-2">
+                <button type="submit" id="sec-save-btn" class="btn btn-primary">Lưu chính sách bảo mật</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Tường lửa IP / CIDR</h3>
+                <p class="card-desc">Hỗ trợ địa chỉ IPv4/IPv6 đơn lẻ hoặc dải CIDR (ví dụ: <code>192.168.1.0/24</code>).</p>
+              </div>
+              <div class="toolbar-inline">
+                <select id="ip-filter-type" class="input input-sm" aria-label="Lọc loại quy tắc IP">
+                  <option value="">Tất cả quy tắc</option>
+                  <option value="allow">Cho phép (Allow)</option>
+                  <option value="block">Chặn (Block)</option>
+                </select>
+                <button type="button" id="ip-fill-caller-btn" class="btn btn-secondary btn-sm">Điền IP hiện tại</button>
+              </div>
+            </div>
+
+            <form id="ip-rule-create-form" class="inline-form">
+              <input id="ip-new-cidr" class="input" type="text" placeholder="IP hoặc CIDR (vd: 203.0.113.10)" required>
+              <select id="ip-new-type" class="input">
+                <option value="allow">Allow (Cho phép)</option>
+                <option value="block" selected>Block (Chặn)</option>
+              </select>
+              <input id="ip-new-label" class="input" type="text" placeholder="Ghi chú (vd: Mạng trường học)">
+              <input id="ip-new-expires" class="input" type="text" placeholder="Hết hạn ISO (tùy chọn)">
+              <button type="submit" class="btn btn-primary">Thêm quy tắc</button>
+            </form>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>IP / CIDR</th>
+                    <th>Loại</th>
+                    <th>Ghi chú</th>
+                    <th>Trạng thái</th>
+                    <th>Lượt khớp</th>
+                    <th>Hết hạn</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="ip-rules-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- MODULE 3: TEACHER ACCESS KEYS -->
+        <section id="module-keys" class="module-panel hidden">
+          <div class="card card-accent">
+            <div class="card-header">
+              <div>
+                <h3>Tên miền cổng Giáo viên (Teacher App Origin)</h3>
+                <p class="card-desc">Dùng để tạo link mời 1-chạm <code>/app?akey=...</code> và <code>/install?akey=...</code>. Không bao giờ lấy nhầm tên miền Admin.</p>
+              </div>
+            </div>
+            <form id="teacher-origin-form" class="inline-form inline-form-wide">
+              <input
+                id="teacher-origin-input"
+                type="url"
+                class="input"
+                placeholder="https://app.domain.vn hoặc http://127.0.0.1:8008"
+                required
+              >
+              <button type="submit" class="btn btn-primary">Lưu tên miền Giáo viên</button>
+              <button type="button" id="teacher-origin-detect-btn" class="btn btn-secondary">Tự phát hiện</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Tạo Access Key cho Giáo viên</h3>
+                <p class="card-desc">Để trống ô Mã để máy chủ tự sinh mã ngẫu nhiên an toàn.</p>
+              </div>
+            </div>
+            <form id="key-create-form" class="form-grid-3">
+              <label class="field-group">
+                <span class="field-label">Tên giáo viên / Tổ bộ môn *</span>
+                <input id="key-new-owner" type="text" class="input" placeholder="vd: Cô Lan - Toán 9" required>
+              </label>
+              <label class="field-group">
+                <span class="field-label">Mã tùy chỉnh (tùy chọn)</span>
+                <input id="key-new-code" type="text" class="input" placeholder="Để trống để tự sinh">
+              </label>
+              <label class="field-group">
+                <span class="field-label">Giới hạn thiết bị</span>
+                <input id="key-new-max-devices" type="number" min="1" max="500" class="input" value="2">
+              </label>
+              <label class="field-group">
+                <span class="field-label">Dải IP được phép (tùy chọn)</span>
+                <input id="key-new-cidr" type="text" class="input" placeholder="vd: 192.168.1.0/24">
+              </label>
+              <label class="field-group">
+                <span class="field-label">Ngày hết hạn ISO (tùy chọn)</span>
+                <input id="key-new-expires" type="text" class="input" placeholder="vd: 2027-06-30T23:59:59Z">
+              </label>
+              <label class="field-group">
+                <span class="field-label">Ghi chú</span>
+                <input id="key-new-note" type="text" class="input" placeholder="Ghi chú nội bộ">
+              </label>
+              <div class="form-actions span-3">
+                <button type="submit" class="btn btn-primary">Tạo Access Key</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Danh sách Access Keys</h3>
+              <label class="inline-check">
+                <input id="key-delete-revoke-toggle" type="checkbox" checked>
+                <span>Thu hồi thiết bị gắn kèm khi xóa Key</span>
+              </label>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Mã Key</th>
+                    <th>Chủ sở hữu</th>
+                    <th>Hạn mức TB</th>
+                    <th>Trạng thái</th>
+                    <th>Link mời Giáo viên</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="access-keys-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- MODULE 4: DEVICES -->
+        <section id="module-devices" class="module-panel hidden">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Thêm / Duyệt trước thiết bị</h3>
+                <p class="card-desc">Đăng ký sẵn mã thiết bị (<code>device_id</code>) hoặc phê duyệt nhanh thiết bị đang chờ.</p>
+              </div>
+            </div>
+            <form id="device-create-form" class="inline-form">
+              <input id="dev-new-id" type="text" class="input" placeholder="Mã thiết bị (device_id)" required>
+              <input id="dev-new-name" type="text" class="input" placeholder="Tên thiết bị (vd: iPhone Cô Hoa)">
+              <select id="dev-new-platform" class="input">
+                <option value="ios">iOS</option>
+                <option value="android">Android</option>
+                <option value="web">Web</option>
+                <option value="desktop">Desktop</option>
+              </select>
+              <select id="dev-new-status" class="input">
+                <option value="active">Active (Hoạt động)</option>
+                <option value="pending">Pending (Chờ duyệt)</option>
+                <option value="blocked">Blocked (Đã khóa)</option>
+              </select>
+              <select id="dev-new-key" class="input" aria-label="Gắn Access Key">
+                <option value="">Không gắn Key</option>
+              </select>
+              <button type="submit" class="btn btn-primary">Thêm thiết bị</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Thiết bị đã đăng ký</h3>
+              <div class="toolbar-inline">
+                <select id="dev-filter-status" class="input input-sm" aria-label="Lọc trạng thái thiết bị">
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="active">Đang hoạt động (Active)</option>
+                  <option value="pending">Chờ duyệt (Pending)</option>
+                  <option value="blocked">Đã khóa (Blocked)</option>
+                </select>
+                <select id="dev-filter-key" class="input input-sm" aria-label="Lọc theo Access Key">
+                  <option value="">Tất cả Access Key</option>
+                </select>
+                <button type="button" id="dev-revoke-all-btn" class="btn btn-danger btn-sm">Thu hồi tất cả</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thiết bị</th>
+                    <th>Nền tảng</th>
+                    <th>Trạng thái</th>
+                    <th>IP cuối</th>
+                    <th>Lượt gọi</th>
+                    <th>Hoạt động cuối</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="devices-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- MODULE 5: AUDIT LOGS -->
+        <section id="module-audit" class="module-panel hidden">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Nhật ký kiểm soát truy cập (Audit Logs)</h3>
+                <p class="card-desc">Mã Access Key trong nhật ký đã được che tự động bởi máy chủ.</p>
+              </div>
+              <div class="toolbar-inline">
+                <select id="audit-filter-action" class="input input-sm" aria-label="Lọc hành động">
+                  <option value="">Tất cả hành động</option>
+                  <option value="allowed">allowed (Cho phép)</option>
+                  <option value="ip_blocked">ip_blocked (Chặn IP)</option>
+                  <option value="device_blocked">device_blocked (Chặn/Chờ thiết bị)</option>
+                  <option value="key_invalid">key_invalid (Key không hợp lệ)</option>
+                  <option value="device_limit">device_limit (Vượt giới hạn TB)</option>
+                  <option value="rate_limited">rate_limited (Giới hạn tần suất)</option>
+                </select>
+                <select id="audit-filter-limit" class="input input-sm" aria-label="Số dòng hiển thị">
+                  <option value="100">100 dòng</option>
+                  <option value="200" selected>200 dòng</option>
+                  <option value="500">500 dòng</option>
+                </select>
+                <button type="button" id="audit-refresh-btn" class="btn btn-secondary btn-sm">Tải lại</button>
+                <button type="button" id="audit-clear-btn" class="btn btn-danger btn-sm">Xóa nhật ký</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thời gian</th>
+                    <th>Hành động</th>
+                    <th>IP</th>
+                    <th>Thiết bị</th>
+                    <th>Key (đã che)</th>
+                    <th>Đường dẫn</th>
+                    <th>Lý do</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-logs-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- MODULE 6: DATA, APK & AI SERVER -->
+        <section id="module-data" class="module-panel hidden">
+          <div class="subtabs" id="data-subtabs" role="tablist">
+            <button type="button" class="subtab active" data-subtab="submissions" role="tab">Bài nộp</button>
+            <button type="button" class="subtab" data-subtab="exams" role="tab">Đề thi</button>
+            <button type="button" class="subtab" data-subtab="gradebooks" role="tab">Sổ điểm</button>
+            <button type="button" class="subtab" data-subtab="apk" role="tab">Gói APK</button>
+            <button type="button" class="subtab" data-subtab="ai" role="tab">AI Server</button>
+          </div>
+
+          <!-- Sub-tab 6.1: Submissions -->
+          <div id="subtab-submissions" class="subtab-panel">
+            <div class="card">
+              <div class="card-header">
+                <h3>Quản lý bài nộp trên máy chủ</h3>
+                <div class="toolbar-inline">
+                  <input id="sub-search-input" type="search" class="input input-sm" placeholder="Tìm học sinh / mã đề / ID...">
+                  <label class="inline-check">
+                    <input id="sub-delete-files-toggle" type="checkbox" checked>
+                    <span>Xóa luôn ảnh trang</span>
+                  </label>
+                  <button type="button" id="sub-bulk-delete-btn" class="btn btn-danger btn-sm" disabled>Xóa đã chọn (0)</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th class="col-check"><input id="sub-select-all" type="checkbox" aria-label="Chọn tất cả bài nộp"></th>
+                      <th>Mã bài</th>
+                      <th>Học sinh</th>
+                      <th>Đề thi</th>
+                      <th>Điểm</th>
+                      <th>Trạng thái</th>
+                      <th>Ngày tạo</th>
+                      <th>Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="submissions-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 6.2: Exams -->
+          <div id="subtab-exams" class="subtab-panel hidden">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Kho đề thi &amp; Barem trên máy chủ</h3>
+                  <p class="card-desc">Barem hệ thống <code>AUTO</code> được bảo vệ và không thể xóa.</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Mã đề</th>
+                      <th>Tiêu đề</th>
+                      <th>Khối</th>
+                      <th>Số câu</th>
+                      <th>Tổng điểm</th>
+                      <th>Nguồn</th>
+                      <th>Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="exams-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 6.3: Gradebooks -->
+          <div id="subtab-gradebooks" class="subtab-panel hidden">
+            <div class="card">
+              <div class="card-header">
+                <h3>Sổ điểm Excel trên máy chủ</h3>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Mã sổ điểm</th>
+                      <th>Tên sổ điểm</th>
+                      <th>Mã đề</th>
+                      <th>Cập nhật</th>
+                      <th>Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="gradebooks-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 6.4: APK Distribution -->
+          <div id="subtab-apk" class="subtab-panel hidden">
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Trạng thái gói EduMarkAI.apk</h3>
+                </div>
+                <div id="apk-status-box" class="kv-list"></div>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h3>Tải lên file EduMarkAI.apk mới</h3>
+                    <p class="card-desc">Tối đa 150MB. Lưu nguyên tử vào thư mục dữ liệu máy chủ.</p>
+                  </div>
+                </div>
+                <form id="apk-upload-form" class="form-stack">
+                  <input id="apk-file-input" type="file" accept=".apk,application/vnd.android.package-archive" class="input" required>
+                  <div id="apk-progress-wrap" class="progress-wrap hidden">
+                    <div class="progress-track">
+                      <div id="apk-progress-bar" class="progress-fill"></div>
+                    </div>
+                    <span id="apk-progress-text" class="progress-label">0%</span>
+                  </div>
+                  <button type="submit" id="apk-upload-btn" class="btn btn-primary">Tải lên APK</button>
+                </form>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 6.5: AI Server Accounts (Fernet-Encrypted) -->
+          <div id="subtab-ai" class="subtab-panel hidden">
+            <div class="card card-accent">
+              <div class="card-header">
+                <div>
+                  <h3>Cấu hình AI Server (Mã hóa Fernet trong CSDL)</h3>
+                  <p class="card-desc">Tài khoản AI được mã hóa tại chỗ bằng <code>EDUMARK_DB_ENCRYPTION_KEY</code>, không ghi vào file <code>.env</code>.</p>
+                </div>
+              </div>
+              <div id="ai-active-status" class="kv-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Thêm tài khoản AI Provider mới</h3>
+              </div>
+              <form id="ai-account-create-form" class="form-grid-3" autocomplete="off">
+                <label class="field-group">
+                  <span class="field-label">Nhà cung cấp (Provider)</span>
+                  <select id="ai-new-provider" class="input">
+                    <option value="gemini">Google Gemini</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="groq">Groq</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="custom">Custom OpenAI-Compatible</option>
+                  </select>
+                </label>
+
+                <label class="field-group">
+                  <span class="field-label">Tên gợi nhớ (Label)</span>
+                  <input id="ai-new-label" type="text" class="input" placeholder="vd: Gemini Trường A">
+                </label>
+
+                <label class="field-group">
+                  <span class="field-label">API Key *</span>
+                  <input id="ai-new-api-key" type="password" class="input" placeholder="AIza... hoặc sk-..." autocomplete="new-password" required>
+                </label>
+
+                <label class="field-group">
+                  <span class="field-label">Base URL (tùy chọn)</span>
+                  <input id="ai-new-base-url" type="url" class="input" placeholder="Mặc định theo nhà cung cấp">
+                </label>
+
+                <label class="field-group">
+                  <span class="field-label">Vision Model (OCR)</span>
+                  <input id="ai-new-vision-model" type="text" class="input" placeholder="vd: gemini-2.5-flash">
+                </label>
+
+                <label class="field-group">
+                  <span class="field-label">Reasoning Model (Chấm bài)</span>
+                  <input id="ai-new-reasoning-model" type="text" class="input" placeholder="vd: gemini-2.5-flash">
+                </label>
+
+                <div class="toolbar-inline span-3">
+                  <label class="inline-check">
+                    <input id="ai-new-activate" type="checkbox" checked>
+                    <span>Kích hoạt ngay sau khi lưu</span>
+                  </label>
+                  <label class="inline-check">
+                    <input id="ai-new-verify" type="checkbox">
+                    <span>Kiểm tra kết nối trực tiếp khi lưu</span>
+                  </label>
+                  <button type="submit" id="ai-create-btn" class="btn btn-primary">Lưu tài khoản AI</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Danh sách tài khoản AI trên máy chủ</h3>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Nhà cung cấp</th>
+                      <th>Nhãn</th>
+                      <th>Key (đã che)</th>
+                      <th>Model OCR / Chấm</th>
+                      <th>Trạng thái</th>
+                      <th>Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ai-accounts-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Nhật ký xác thực AI Provider</h3>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Thời gian</th>
+                      <th>Provider</th>
+                      <th>Sự kiện</th>
+                      <th>Trạng thái</th>
+                      <th>IP</th>
+                      <th>Chi tiết</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ai-logs-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Generic Modal (Edit / Confirm) -->
+  <div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-title">Xác nhận</h3>
+        <button type="button" id="modal-close-btn" class="icon-btn" aria-label="Đóng hộp thoại">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

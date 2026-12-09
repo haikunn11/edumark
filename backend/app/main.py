@@ -12,7 +12,14 @@ from backend.app.core.config import settings
 from backend.app.core.database import db
 from backend.app.api.manage_routes import manage_router
 from backend.app.api.routes import router as api_router
-from backend.app.services.access_control import evaluate_access
+from backend.app.services.access_control import (
+    _RATE_LIMIT_MESSAGE,
+    _check_rate_limited,
+    _record_auth_failure,
+    evaluate_access,
+    extract_client_ip,
+    is_valid_admin_token,
+)
 from backend.app.services.app_distributor import ICON_SIZES, ensure_pwa_icons
 from backend.app.services.provider_auth import _redact_secret, sync_active_provider_to_runtime
 
@@ -74,6 +81,16 @@ def _should_check_access_guard(path: str, method: str) -> bool:
     return True
 
 
+def _is_admin_api_path(path: str, method: str) -> bool:
+    if method.upper() == "OPTIONS":
+        return False
+    api_prefix = settings.API_V1_STR.rstrip("/")
+    if not (path == api_prefix or path.startswith(f"{api_prefix}/")):
+        return False
+    sub_path = path[len(api_prefix) :]
+    return sub_path == "/admin" or sub_path.startswith("/admin/")
+
+
 @app.exception_handler(Exception)
 async def global_json_exception_handler(request: Request, exc: Exception):
     traceback.print_exc()
@@ -97,6 +114,45 @@ async def global_json_exception_handler(request: Request, exc: Exception):
 @app.middleware("http")
 async def access_guard_middleware(request: Request, call_next):
     path = request.url.path
+    if _is_admin_api_path(path, request.method):
+        admin_required = bool((settings.ADMIN_API_TOKEN or "").strip() or settings.ENVIRONMENT != "local")
+        if admin_required and not is_valid_admin_token(request):
+            client_ip = extract_client_ip(request)
+            is_limited, should_log = _check_rate_limited(client_ip)
+            if is_limited:
+                if should_log:
+                    db.log_access_audit(
+                        client_ip=client_ip,
+                        path=path,
+                        action="rate_limited",
+                        reason=_RATE_LIMIT_MESSAGE,
+                        device_id="",
+                        access_key_code="",
+                    )
+                return JSONResponse(
+                    status_code=429,
+                    content={
+                        "detail": {
+                            "error_code": "E010",
+                            "message": _RATE_LIMIT_MESSAGE,
+                            "http_status": 429,
+                        }
+                    },
+                )
+            response = await call_next(request)
+            if response.status_code == 403:
+                became_limited, should_log_now = _record_auth_failure(client_ip)
+                if became_limited and should_log_now:
+                    db.log_access_audit(
+                        client_ip=client_ip,
+                        path=path,
+                        action="rate_limited",
+                        reason=_RATE_LIMIT_MESSAGE,
+                        device_id="",
+                        access_key_code="",
+                    )
+            return response
+        return await call_next(request)
     if _should_check_access_guard(path, request.method):
         decision = evaluate_access(
             request=request,

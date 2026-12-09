@@ -39,11 +39,13 @@ edumark/
 │       │                            # agent2_grader (lenient|standard|strict + hints), student_clusterer, folder_reassembler,
 │       │                            # rubric_builder (.docx OMML + 3 modes), gradebook, batch, pipeline, provider_auth, access_control
 │       └── static/                  # mobile.html (/app), geometry-renderer.js, local-store.js (IndexedDB), device-client.js, sw.js
+├── admin-portal/                    # Hệ thống Quản trị Riêng (Zero-build SPA, non-root Nginx :8080, 6 tab IP/Keys/Devices/Audit/Data/AI)
+├── deploy/vps/                      # Hạ tầng VPS 24/7 (Caddy auto-HTTPS tách app./admin., Postgres nội bộ, backup_postgres.sh, deploy.sh)
 ├── mobile-app/                      # Capacitor 6 Android APK Wrapper (EduMarkAI.apk)
 ├── .github/workflows/build-apk.yml  # CI tự động build & phát hành EduMarkAI.apk lên latest-apk
 ├── docker-compose.yml               # Postgres 16-alpine (scram-sha-256, 127.0.0.1:5432) + App profile
-├── scripts/                         # migrate_sqlite_to_postgres.py, start_https_mobile.py, gen_theme_palette.py
-├── tests/                           # Bộ kiểm thử pytest tự động (195 tests trên PostgreSQL)
+├── scripts/                         # start_admin_portal.py (:8090), start_postgres_local.ps1 (:5433), migrate_sqlite_to_postgres.py
+├── tests/                           # Bộ kiểm thử pytest tự động (206 passed, 1 skipped SQLite / 195+ PostgreSQL)
 ├── planning/                        # Hồ sơ SPEC-First
 └── brain4agent/                     # Bộ nhớ Não Bộ Đa Tầng V5.2
 ```

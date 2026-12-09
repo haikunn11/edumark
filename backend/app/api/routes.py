@@ -871,12 +871,9 @@ def _resolve_public_origin(request: Request) -> str:
 
 
 def _client_ip(request: Request) -> str:
-    xff_raw = request.headers.get("x-forwarded-for") or ""
-    if xff_raw.strip():
-        parts = [p.strip() for p in xff_raw.split(",") if p.strip()]
-        if parts:
-            return parts[-1]
-    return request.client.host if request.client else ""
+    from backend.app.services.access_control import extract_client_ip
+
+    return extract_client_ip(request)
 
 
 @router.get("/config/key-status")
@@ -976,20 +973,27 @@ def update_api_key(
     cache.clear()
     project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     env_path = os.path.join(project_root, ".env")
+    env_updates: dict[str, str] = {}
     if target_provider == "openai":
         settings.AI_PROVIDER = "openai"
         settings.OPENAI_API_KEY = new_key
-        _upsert_env_file(env_path, {"AI_PROVIDER": "openai", "OPENAI_API_KEY": new_key})
+        env_updates = {"AI_PROVIDER": "openai", "OPENAI_API_KEY": new_key}
         msg = f"Đã kích hoạt OpenAI ({settings.DEFAULT_OPENAI_MODEL}) thành công!"
     elif target_provider == "openrouter":
         settings.OPENROUTER_API_KEY = new_key
-        _upsert_env_file(env_path, {"OPENROUTER_API_KEY": new_key})
+        env_updates = {"OPENROUTER_API_KEY": new_key}
         msg = "Đã kích hoạt OpenRouter thành công!"
     else:
         settings.AI_PROVIDER = "gemini"
         settings.GEMINI_API_KEY = new_key
-        _upsert_env_file(env_path, {"AI_PROVIDER": "gemini", "GEMINI_API_KEY": new_key})
+        env_updates = {"AI_PROVIDER": "gemini", "GEMINI_API_KEY": new_key}
         msg = f"Đã kích hoạt Google Gemini ({settings.DEFAULT_VISION_MODEL}) thành công!"
+
+    if settings.ENVIRONMENT == "local" and env_updates:
+        try:
+            _upsert_env_file(env_path, env_updates)
+        except OSError:
+            pass
 
     db.log_provider_auth_event(
         provider=target_provider,
