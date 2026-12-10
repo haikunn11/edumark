@@ -820,3 +820,88 @@ def test_v131_06_async_grading_jobs_full_lifecycle_and_zero_io(monkeypatch):
     assert set(routes.SUBMISSION_DB.keys()) == before_sub_mem
     assert _list_tree_files(settings.UPLOAD_DIR) == before_uploads
     assert _list_tree_files(outputs_dir) == before_outputs
+
+
+def test_v131_08_async_persist_true_and_desktop_progress_eta():
+    import re
+    import shutil
+    import subprocess
+
+    created_sub_ids: list[str] = []
+    img1 = _make_jpeg(label="DeskPersist P1")
+    try:
+        # 1. Async single/multipage with persist="true" saves to DB & SUBMISSION_DB
+        r_start = client.post(
+            "/api/v1/submissions/grade-multipage-async",
+            files=[("files", ("desk_p01.jpg", img1, "image/jpeg"))],
+            data={"exam_id": "AUTO", "student_name": "Desktop Persist Test", "persist": "true"},
+        )
+        assert r_start.status_code == 202, r_start.text
+        jid = r_start.json()["job_id"]
+        jsec = r_start.json()["job_secret"]
+
+        status_data = None
+        for _ in range(80):
+            rp = client.get(f"/api/v1/submissions/jobs/{jid}", headers={"X-Job-Secret": jsec})
+            assert rp.status_code == 200
+            status_data = rp.json()
+            if status_data["status"] == "completed":
+                break
+            time.sleep(0.05)
+        assert status_data and status_data["status"] == "completed"
+        assert status_data["progress_pct"] == 100
+        assert status_data["eta_seconds"] == 0
+
+        r_claim = client.post(f"/api/v1/submissions/jobs/{jid}/claim", json={"job_secret": jsec})
+        assert r_claim.status_code == 200
+        sub = r_claim.json()["result"]
+        sub_id = sub["submission_id"]
+        created_sub_ids.append(sub_id)
+        assert sub_id in routes.SUBMISSION_DB
+        assert client.get(f"/api/v1/submissions/{sub_id}").status_code == 200
+
+        # 2. Desktop index.html renders Live Progress & ETA card + XHR/async wiring
+        idx_res = client.get("/")
+        assert idx_res.status_code == 200
+        html = idx_res.text
+        for marker in (
+            'id="desktop-grade-progress-card"',
+            'id="desk-grade-progress-bar"',
+            'id="desk-grade-eta"',
+            'id="desk-grade-elapsed"',
+            'id="desk-grade-stepper"',
+            "/api/v1/submissions/grade-multipage-async",
+            "/api/v1/submissions/grade-folder-smart-upload-async",
+            "function uploadDesktopFormWithProgress(",
+            "function cancelDesktopGradeJob(",
+            "function formatDesktopEtaLabel(",
+        ):
+            assert marker in html, f"Desktop index.html missing progress/ETA marker: {marker}"
+
+        if shutil.which("node") is not None:
+            scripts = re.findall(r"<script\b[^>]*>([\s\S]*?)</script>", html, flags=re.IGNORECASE)
+            joined_js = "\n;\n".join(s for s in scripts if s.strip())
+            chk = subprocess.run(["node", "--check", "-"], input=joined_js, text=True, capture_output=True, encoding="utf-8")
+            assert chk.returncode == 0, f"index.html inline JS syntax error: {chk.stderr}"
+
+            s_eta = html.index("function formatDesktopEtaLabel(")
+            e_eta = html.index("function formatDesktopElapsedLabel(", s_eta)
+            eta_fn = html[s_eta:e_eta]
+            eta_test_js = eta_fn + """
+if (formatDesktopEtaLabel(18, 40, 'ocr') !== 'Dự kiến còn: ~18s') throw new Error('bad 18s');
+if (formatDesktopEtaLabel(75, 25, 'ocr') !== 'Dự kiến còn: ~1p15s') throw new Error('bad 1p15s');
+if (formatDesktopEtaLabel(2, 95, 'forensic_pass2') !== 'Đang hoàn tất bước cuối...') throw new Error('bad final');
+if (formatDesktopEtaLabel(0, 100, 'done') !== 'Đang nhận kết quả...') throw new Error('bad done');
+console.log('OK');
+"""
+            proc = subprocess.run(["node", "-e", eta_test_js], text=True, capture_output=True, encoding="utf-8")
+            assert proc.returncode == 0, f"formatDesktopEtaLabel failed: {proc.stderr}"
+            assert proc.stdout.strip() == "OK"
+    finally:
+        for sid in created_sub_ids:
+            routes.SUBMISSION_DB.pop(sid, None)
+            try:
+                db.delete_submission(sid)
+            except Exception:
+                pass
+

@@ -11,6 +11,7 @@
   <!-- v0.7 Floating Cards: bảng màu qua biến CSS + áp theme Sáng/Tối (PHẢI đứng ngay sau Tailwind CDN) -->
   <script src="/static/theme.js"></script>
   <script src="/static/device-client.js"></script>
+  <script src="/static/geometry-renderer.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap">
@@ -200,6 +201,43 @@
           </button>
         </div>
 
+        <!-- Live Upload & AI Grading Progress Card (2-Phase Upload + Real Stage/ETA) -->
+        <div id="desktop-grade-progress-card" class="hidden em-card p-4 space-y-3 border border-indigo-500/40">
+          <div id="desk-grade-phase-banner" class="rounded-xl p-2.5 text-xs font-semibold leading-relaxed bg-amber-500/15 border border-amber-500/45 text-amber-200">
+            📤 Đang tải ảnh lên máy chủ...
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <span id="desk-grade-stage-detail" class="font-bold text-slate-100 truncate">Đang chuẩn bị...</span>
+              <span id="desk-grade-progress-pct" class="font-mono font-extrabold text-indigo-300 shrink-0">0%</span>
+            </div>
+            <div class="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
+              <div id="desk-grade-progress-bar" class="h-full bg-indigo-500 transition-all duration-300" style="width: 4%;"></div>
+            </div>
+            <div class="flex items-center justify-between text-[11px] font-mono text-slate-400">
+              <span id="desk-grade-elapsed">Đã chạy: 0s</span>
+              <span id="desk-grade-eta" class="text-emerald-300 font-semibold">Dự kiến còn: đang tính...</span>
+            </div>
+          </div>
+
+          <!-- 5-Step Stage Indicator -->
+          <div id="desk-grade-stepper" class="grid grid-cols-5 gap-1 text-center text-[10px] font-semibold">
+            <div data-step="upload" class="rounded-lg py-1.5 px-1 bg-indigo-600/25 border border-indigo-400/60 text-indigo-200 truncate">Gửi ảnh</div>
+            <div data-step="ocr" class="rounded-lg py-1.5 px-1 bg-slate-800/80 border border-slate-700 text-slate-400 truncate">Đọc trang</div>
+            <div data-step="math_verify" class="rounded-lg py-1.5 px-1 bg-slate-800/80 border border-slate-700 text-slate-400 truncate">Kiểm toán</div>
+            <div data-step="grading" class="rounded-lg py-1.5 px-1 bg-slate-800/80 border border-slate-700 text-slate-400 truncate">Chấm điểm</div>
+            <div data-step="forensic_pass2" class="rounded-lg py-1.5 px-1 bg-slate-800/80 border border-slate-700 text-slate-400 truncate">Soi lại</div>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 pt-0.5">
+            <span id="desk-grade-submeta" class="text-[11px] text-slate-400 truncate"></span>
+            <button type="button" id="desk-grade-cancel-btn" onclick="cancelDesktopGradeJob()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/70 border border-slate-700 text-rose-300 text-xs font-semibold shrink-0">
+              <i class="fa-solid fa-xmark mr-1"></i>Hủy chấm
+            </button>
+          </div>
+        </div>
+
         <!-- Trang chủ panel phải: bài vừa chấm (ẩn khi đã mở 1 bài) -->
         <div id="home-recent" class="em-card p-5 relative">
           <div class="em-dots" style="right:18px;top:16px;--c: var(--em-blue);"></div>
@@ -318,21 +356,25 @@
 
           <!-- TAB 2: Per-Question Grading Breakdown -->
           <div id="rtab-score" class="hidden space-y-3">
-            <div class="space-y-3" id="criteria-list">
-              <div class="text-center py-8 text-xs text-slate-500 italic">
-                Chưa có kết quả. Kéo thả ảnh hoặc chọn Folder bài thi để chấm.
+            <!-- AI Holistic Feedback Box (concise overview, NEVER repeats per-question walls) -->
+            <div class="em-card p-4 space-y-2">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="em-eyebrow flex items-center gap-1.5">
+                  <i class="fa-solid fa-clipboard-check text-indigo-500"></i> Nhận xét tổng quát
+                </span>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span id="ai-feedback-strictness" class="hidden text-[10px] font-semibold px-2 py-0.5 rounded-full border bg-indigo-950/50 text-indigo-300 border-indigo-700/60"></span>
+                  <span id="ai-feedback-stats" class="hidden text-[10px] font-mono px-2 py-0.5 rounded-full border bg-slate-800 text-slate-300 border-slate-700"></span>
+                </div>
+              </div>
+              <div class="text-xs text-slate-200 leading-relaxed space-y-1.5" id="ai-feedback-box">
+                <p class="text-slate-400">Vui lòng tải ảnh bài thi để AI phân tích và tạo nhận xét.</p>
               </div>
             </div>
 
-            <!-- AI Pedagogical Feedback Box -->
-            <div class="em-card p-4">
-              <label class="em-eyebrow mb-1.5 flex items-center gap-1.5">
-                <i class="fa-solid fa-comment-dots text-indigo-500"></i> Nhận xét tổng hợp toàn bài
-              </label>
-              <div class="max-h-[140px] overflow-y-auto custom-scrollbar pr-1">
-                <p class="text-xs text-slate-300 leading-relaxed italic" id="ai-feedback-box">
-                  "Vui lòng tải ảnh bài thi để AI phân tích và tạo nhận xét."
-                </p>
+            <div class="space-y-3" id="criteria-list">
+              <div class="text-center py-8 text-xs text-slate-500 italic">
+                Chưa có kết quả. Kéo thả ảnh hoặc chọn Folder bài thi để chấm.
               </div>
             </div>
           </div>
@@ -613,8 +655,8 @@
         </div>
 
         <div>
-          <label class="block text-xs font-medium text-slate-300 mb-1">Chọn ảnh bài làm (JPEG, PNG, PDF):</label>
-          <input type="file" id="input-file" accept="image/*,application/pdf" class="w-full text-xs text-slate-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-600 file:text-white hover:file:bg-indigo-500 cursor-pointer" />
+          <label class="block text-xs font-medium text-slate-300 mb-1">Chọn 1 hoặc nhiều ảnh bài làm (JPEG, PNG, PDF):</label>
+          <input type="file" id="input-file" accept="image/*,application/pdf" multiple class="w-full text-xs text-slate-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-600 file:text-white hover:file:bg-indigo-500 cursor-pointer" />
         </div>
 
         <div id="upload-error" class="hidden text-xs text-rose-400 bg-rose-950/50 border border-rose-800 p-2.5 rounded-lg"></div>
@@ -895,7 +937,7 @@
       e.preventDefault();
       imgViewport.classList.remove('drag-active');
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        uploadAndGradeFile(e.dataTransfer.files[0], 'Học sinh');
+        uploadAndGradeFiles(Array.from(e.dataTransfer.files), 'Học sinh');
       }
     });
 
@@ -1278,6 +1320,9 @@
     function toggleDarkMode() {
       const isDark = window.emSetTheme(window.emIsDark() ? 'light' : 'dark');
       syncDarkIcon(isDark);
+      if (window.EduMarkGeometryRenderer && typeof window.EduMarkGeometryRenderer.refreshAllThemeSvgs === 'function') {
+        window.EduMarkGeometryRenderer.refreshAllThemeSvgs();
+      }
     }
 
     function syncDarkIcon(isDark) {
@@ -1311,11 +1356,13 @@
       document.getElementById('override-modal').classList.add('hidden');
     }
 
-    function renderAllMath(target) {
+    let katexRetryTimer = null;
+
+    function renderAllMath(target, attempt = 0) {
       const el = target || document.body;
-      if (window.renderMathInElement) {
+      if (typeof window.renderMathInElement === 'function') {
         try {
-          renderMathInElement(el, {
+          window.renderMathInElement(el, {
             delimiters: [
               { left: '$$', right: '$$', display: true },
               { left: '$', right: '$', display: false },
@@ -1323,39 +1370,227 @@
               { left: '\\[', right: '\\]', display: true }
             ],
             ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'],
-            throwOnError: false
+            throwOnError: false,
+            strict: false
           });
         } catch (e) {
           console.warn('KaTeX render notice:', e);
         }
-      } else {
-        setTimeout(() => renderAllMath(target), 200);
+        return;
       }
+      if (attempt < 10) {
+        if (katexRetryTimer) clearTimeout(katexRetryTimer);
+        katexRetryTimer = setTimeout(() => {
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => renderAllMath(el, attempt + 1));
+          } else {
+            renderAllMath(el, attempt + 1);
+          }
+        }, 180);
+      }
+    }
+
+    function replaceBalancedSqrt(input, wrapDollar) {
+      let str = String(input || '');
+      let out = '';
+      let idx = 0;
+      const re = /(^|[^\\a-zA-Z])sqrt\s*\(/g;
+      while (idx < str.length) {
+        re.lastIndex = idx;
+        const m = re.exec(str);
+        if (!m) {
+          out += str.slice(idx);
+          break;
+        }
+        const prefix = m[1] || '';
+        const matchStart = m.index;
+        const openIdx = re.lastIndex - 1;
+        let depth = 1;
+        let cur = openIdx + 1;
+        while (cur < str.length && depth > 0) {
+          if (str[cur] === '(') depth++;
+          else if (str[cur] === ')') depth--;
+          cur++;
+        }
+        if (depth !== 0) {
+          out += str.slice(idx, openIdx + 1);
+          idx = openIdx + 1;
+          continue;
+        }
+        out += str.slice(idx, matchStart) + prefix;
+        const innerRaw = str.slice(openIdx + 1, cur - 1).trim();
+        const innerNorm = normalizeInsideMathSpan(innerRaw);
+        out += wrapDollar ? `$\\sqrt{${innerNorm}}$` : `\\sqrt{${innerNorm}}`;
+        idx = cur;
+      }
+      return out;
+    }
+
+    function normalizeInsideMathSpan(expr) {
+      let s = String(expr || '');
+      if (!s) return s;
+      s = replaceBalancedSqrt(s, false);
+      s = s.replace(/<=>/g, '\\Leftrightarrow ');
+      s = s.replace(/=>/g, '\\Rightarrow ');
+      s = s.replace(/<=/g, '\\le ');
+      s = s.replace(/>=/g, '\\ge ');
+      s = s.replace(/!=/g, '\\neq ');
+      s = s.replace(/(?<!:)\/\//g, ' \\parallel ');
+      s = s.replace(/(?:Δ|∆)\s*([A-Z]{2,4})\b/g, '\\triangle $1');
+      s = s.replace(/\(\s*([^()\/]{1,24})\s*\)\s*\/\s*\(\s*([^()\/]{1,24})\s*\)/g, '\\frac{$1}{$2}');
+      s = s.replace(/\(\s*(-\d+)\s*\)\s*\/\s*(\d+)/g, '\\frac{$1}{$2}');
+      s = s.replace(
+        /(^|[^\\a-zA-Z0-9._/])(-?)(\d+[a-zA-Z]?|[a-zA-Z](?:\^\d+)?)\s*\/\s*(\d+[a-zA-Z]?|[a-zA-Z](?:\^\d+)?)(?![a-zA-Z0-9._/])/g,
+        (full, pre, sign, num, den) => `${pre}${sign}\\frac{${num}}{${den}}`
+      );
+      s = s.replace(/([A-Za-z0-9})\]]+)\s*\*\s*([A-Za-z0-9(\\[\\]+)/g, '$1 \\cdot $2');
+      return s;
+    }
+
+    function normalizeProseSegment(seg) {
+      let s = String(seg || '');
+      if (!s) return s;
+      const placeholders = [];
+      const hold = (match) => {
+        const token = `\uE000${placeholders.length}\uE001`;
+        placeholders.push(match);
+        return token;
+      };
+
+      s = s.replace(/https?:\/\/[^\s<>()]+/gi, hold);
+      s = s.replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g, hold);
+      s = s.replace(/(?:ngày|ngay)\s+\d{1,2}\/\d{1,2}\b/gi, hold);
+      s = s.replace(/\b\d+(?:[.,]\d+)?\s*\/\s*\d+(?:[.,]\d+)?\s*(?:đ\b|điểm\b|diem\b|pts?\b)/gi, hold);
+      s = s.replace(/(?:điểm|diem|tổng|tong|đạt|dat|được|duoc|chấm|cham)\s*:?\s*\d+(?:[.,]\d+)?\s*\/\s*\d+(?:[.,]\d+)?\b/gi, hold);
+      s = s.replace(/(?:trang|câu|cau|bài|bai|dòng|dong|bước|buoc)\s+\d+\s*\/\s*\d+\b/gi, hold);
+      s = s.replace(/\b\d+\s*\/\s*\d+\s*(?:câu|cau|trang|bài|bai|dòng|dong|bước|buoc|tiêu chí|học sinh|HS|ảnh)\b/gi, hold);
+      s = s.replace(/\b\d+\.\d+\s*\/\s*\d+(?:\.\d+)?\b/g, hold);
+      s = s.replace(/\b\d+\s*\/\s*\d+\.\d+\b/g, hold);
+      s = s.replace(/(^|[\s(:;,])((?:10|[0-9])\/10)(?=$|[\s).,;!?])/g, (full, pre, scorePart) => pre + hold(scorePart));
+      s = s.replace(/\b(?:c\/g\/c|g\/c\/g|c\/c\/c|THCS\/THPT|Đúng\/Sai|Đ\/S|GV\/HS)\b/gi, hold);
+
+      s = replaceBalancedSqrt(s, true);
+      s = s.replace(/\b([A-Z]{2})\s*\/\/\s*([A-Z]{2})\b/g, '$$$1 \\parallel $2$$');
+      s = s.replace(/(^|[^a-zA-Z])(?:Δ|∆)\s*([A-Z]{2,4})\b/g, '$1$\\triangle $2$');
+      s = s.replace(/\(\s*(-?)(\d+)\s*\/\s*(\d+)\s*\)\s*\^\s*(\d+)/g, '$\\left($1\\frac{$2}{$3}\\right)^{$4}$');
+      s = s.replace(/\(\s*(-\d+)\s*\)\s*\/\s*(\d+)/g, '$\\frac{$1}{$2}$');
+      s = s.replace(
+        /(^|[^\\a-zA-Z0-9._/\uE000])(-?)(\d+)\/(\d+)(?![a-zA-Z0-9_/\uE001]|\.\d)/g,
+        (full, pre, sign, num, den) => `${pre}$${sign}\\frac{${num}}{${den}}$`
+      );
+      s = s.replace(/(^|[^<])<=>/g, '$1$\\Leftrightarrow$');
+      s = s.replace(/(^|[^<=-])=>/g, '$1$\\Rightarrow$');
+      s = s.replace(/(^|[^<>!=])<=/g, '$1$\\le$');
+      s = s.replace(/(^|[^<>!=])>=/g, '$1$\\ge$');
+      s = s.replace(/!=/g, '$\\neq$');
+
+      s = s.replace(/\uE000(\d+)\uE001/g, (_, idxStr) => placeholders[Number(idxStr)] || '');
+      return s;
+    }
+
+    function formatMathTextForDisplay(rawText) {
+      let s = String(rawText ?? '');
+      if (!s) return '';
+      s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => `$$${inner}$$`);
+      s = s.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => `$${inner}$`);
+
+      const parts = s.split(/(\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\])+\$)/g);
+      return parts.map((part) => {
+        if (!part) return '';
+        if (part.startsWith('$$') && part.endsWith('$$') && part.length >= 4) {
+          return `$$${normalizeInsideMathSpan(part.slice(2, -2))}$$`;
+        }
+        if (part.startsWith('$') && part.endsWith('$') && part.length >= 2) {
+          return `$${normalizeInsideMathSpan(part.slice(1, -1))}$`;
+        }
+        return normalizeProseSegment(part);
+      }).join('');
+    }
+
+    function formatMathHtml(rawText) {
+      return escapeHtml(formatMathTextForDisplay(rawText));
+    }
+
+    function hasVietnameseProse(str) {
+      const stripped = String(str || '').replace(/\\text\{[^}]*\}/g, '');
+      if (/[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđĐ]/i.test(stripped)) {
+        return true;
+      }
+      return /(?:^|\s)[A-Za-z]{3,}\s+[A-Za-z]{3,}(?:\s|$)/.test(stripped.replace(/\\[a-zA-Z]+/g, ''));
+    }
+
+    function splitStructuredFeedbackSegments(rawText) {
+      const normalized = formatMathTextForDisplay(rawText).trim();
+      if (!normalized) return [];
+
+      // Protect $...$ / $$...$$ spans so absolute value bars like |x - 1| are never treated as row separators
+      const mathSpans = [];
+      const masked = normalized.replace(/(\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\])+\$)/g, (m) => {
+        const tok = `\uE002${mathSpans.length}\uE003`;
+        mathSpans.push(m);
+        return tok;
+      });
+      const restore = (str) => str.replace(/\uE002(\d+)\uE003/g, (_, idx) => mathSpans[Number(idx)] || '');
+
+      const labelSplit = masked.replace(
+        /\s*\|\s*(?=(?:Đạt|Lỗi sai|Thiếu sót|Sai sót|Khắc phục|Nhận xét)\s*:)/gi,
+        '\n'
+      );
+      return labelSplit
+        .split(/\r?\n+/)
+        .map((line) => restore(line).trim())
+        .filter(Boolean);
+    }
+
+    function formatStructuredFeedbackHtml(rawText) {
+      const segments = splitStructuredFeedbackSegments(rawText);
+      if (!segments.length) return '';
+
+      const renderRow = (seg) => {
+        const safeSeg = escapeHtml(seg);
+        let m = safeSeg.match(/^(Đạt)\s*:\s*(.*)$/i);
+        if (m) {
+          return `<div class="flex items-start gap-2"><span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 mt-0.5">Đạt</span><span class="min-w-0 flex-1 leading-relaxed">${m[2]}</span></div>`;
+        }
+        m = safeSeg.match(/^(Lỗi sai|Thiếu sót|Sai sót)\s*:\s*(.*)$/i);
+        if (m) {
+          return `<div class="flex items-start gap-2"><span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/35 mt-0.5">${m[1]}</span><span class="min-w-0 flex-1 leading-relaxed">${m[2]}</span></div>`;
+        }
+        m = safeSeg.match(/^(Khắc phục)\s*:\s*(.*)$/i);
+        if (m) {
+          return `<div class="flex items-start gap-2"><span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 mt-0.5">Khắc phục</span><span class="min-w-0 flex-1 leading-relaxed">${m[2]}</span></div>`;
+        }
+        return `<div class="leading-relaxed">${safeSeg}</div>`;
+      };
+
+      const rowsHtml = segments.map(renderRow).join('');
+      return segments.length > 1 ? `<div class="space-y-1.5">${rowsHtml}</div>` : rowsHtml;
     }
 
     function formatMathSnippet(text) {
       if (!text) return '';
-      let s = escapeHtml(String(text).trim());
-      // Nếu đã có $...$ hoặc $$...$$ thì giữ nguyên để KaTeX parse đúng
-      if (s.includes('$')) return s;
-
-      // Kiểm tra xem chuỗi có chứa chữ cái tiếng Việt có dấu hay không
-      const hasVietnamese = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđĐ]/i.test(s);
-
-      // TRƯỜNG HỢP 1: Dòng công thức Toán thuần túy (không có tiếng Việt có dấu, không phải nhãn text ngắn như C1, C2)
-      if (!hasVietnamese) {
-        // Nếu chỉ là nhãn chữ ngắn như "C1", "C2", "C3", "TEXT", giữ nguyên văn bản thường
-        if (/^(?:C[1-9]|TEXT|UNKNOWN|EQUATION)$/i.test(s)) {
-          return s;
-        }
-        // Dòng toán học: Bọc toàn bộ dòng vào $ ... $ để KaTeX render trọn vẹn mọi phân số, dấu ngoặc nhọn hệ phương trình
-        return `$${s}$`;
+      const raw = String(text).trim();
+      if (!raw) return '';
+      if (raw.includes('$') || raw.includes('\\(') || raw.includes('\\[')) {
+        return formatMathHtml(raw);
       }
 
-      // TRƯỜNG HỢP 2: Lời phê hoặc tiêu chí chứa tiếng Việt xen lẫn công thức LaTeX
-      // Nhận diện từng khối công thức LaTeX (bao gồm phân thức, hệ phương trình, đẳng thức) và bọc riêng từng khối vào $...$
-      // Giúp giữ 100% khoảng trắng và font chữ tự nhiên của tiếng Việt!
-      return s.replace(/(\\(?:begin\{cases\}[\s\S]*?\\end\{cases\}|frac\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|[a-zA-Z]+)(?:\s*=\s*(?:\\(?:frac\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|[a-zA-Z]+)|[0-9\/\+\-\*a-zA-Z]+))*)/g, '$$$1$$');
+      if (!hasVietnameseProse(raw)) {
+        if (/^(?:C[1-9]|TEXT|UNKNOWN|EQUATION)$/i.test(raw)) {
+          return escapeHtml(raw);
+        }
+        const hasMathCue = /[\\=^_|<>]|\bsqrt\s*\(|(?<![a-zA-Z0-9])-?\d+\/\d+/.test(raw);
+        if (hasMathCue) {
+          return escapeHtml(`$${normalizeInsideMathSpan(raw)}$`);
+        }
+        return formatMathHtml(raw);
+      }
+
+      const wrapped = raw.replace(
+        /(\\(?:begin\{cases\}[\s\S]*?\\end\{cases\}|frac\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|dfrac\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|sqrt\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|widehat\{[^{}]+\}|triangle\s+[A-Z]{2,4}|[a-zA-Z]+)(?:\s*=\s*(?:\\(?:frac\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|[a-zA-Z]+)|[0-9\/\+\-\*a-zA-Z]+))*)/g,
+        '$$$1$$'
+      );
+      return formatMathHtml(wrapped);
     }
 
     function quickAdjustScore(delta) {
@@ -1696,13 +1931,59 @@
       }
 
       if (data.question_results && data.question_results.length > 0) {
-        const allComments = data.question_results
-          .map((qr) => (data.question_results.length > 1 ? `[${qr.question_id}] ` : '') + (qr.teacher_summary_comment || ''))
-          .filter(Boolean)
-          .join(' • ');
+        let fullQCount = 0;
+        const weakQIds = [];
+        data.question_results.forEach((qr) => {
+          const qE = Number(qr.suggested_score ?? qr.earned_points ?? 0);
+          const qM = Number(qr.total_points ?? qr.max_score ?? 0);
+          const isOverQ = qM > 0 && qE > qM + 0.01;
+          const isFullQ = qM > 0 && qE + 0.01 >= qM && !isOverQ;
+          if (isFullQ) {
+            fullQCount++;
+          } else {
+            weakQIds.push(String(qr.question_id || 'Câu').trim());
+          }
+        });
+
+        const totalQ = data.question_results.length;
+        const maxScoreNum = Number(totalPossible || 10);
+        const scoreNum = Number(score || 0);
+        const fmtScoreNum = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, ''));
+        let overallText = String(data.overall_comment || '').trim();
+        if (!overallText) {
+          const scoreLabel = `${fmtScoreNum(scoreNum)}/${fmtScoreNum(maxScoreNum)}đ`;
+          if (weakQIds.length === 0) {
+            overallText = `Đạt ${scoreLabel} (${fullQCount}/${totalQ} câu trọn điểm). Bài làm hoàn chỉnh, lập luận và tính toán chính xác, chưa phát hiện sai sót.`;
+          } else {
+            const weakPreview = weakQIds.slice(0, 4).join(', ') + (weakQIds.length > 4 ? '...' : '');
+            overallText = fullQCount > 0
+              ? `Đạt ${scoreLabel} (${fullQCount}/${totalQ} câu trọn điểm). Nắm chắc các dạng cơ bản nhưng còn sai sót trọng tâm ở ${weakPreview} — xem phân tích chi tiết từng câu phía dưới.`
+              : `Đạt ${scoreLabel} (0/${totalQ} câu trọn điểm). Cần rà soát lại phương pháp và tính toán ở ${weakPreview} theo từng câu chi tiết phía dưới.`;
+          }
+        }
+
+        const statsBadge = document.getElementById('ai-feedback-stats');
+        if (statsBadge) {
+          statsBadge.textContent = `${fullQCount}/${totalQ} câu trọn điểm`;
+          statsBadge.className = 'text-[10px] font-mono px-2 py-0.5 rounded-full border ' + (weakQIds.length === 0
+            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+            : 'bg-slate-800 text-slate-300 border-slate-700');
+        }
+        const strictBadge = document.getElementById('ai-feedback-strictness');
+        if (strictBadge) {
+          const strictMap = { lenient: 'Chấm linh hoạt', standard: 'Chấm chuẩn', strict: 'Chấm chặt' };
+          const sKey = String(data.grading_strictness || '').trim().toLowerCase();
+          if (strictMap[sKey]) {
+            strictBadge.textContent = strictMap[sKey];
+            strictBadge.classList.remove('hidden');
+          } else {
+            strictBadge.classList.add('hidden');
+          }
+        }
+
         const commentEl = document.getElementById('ai-feedback-box');
         if (commentEl) {
-          commentEl.innerHTML = `<span class="math-content">${formatMathSnippet(allComments || 'Em nắm chắc kiến thức cơ bản.')}</span>`;
+          commentEl.innerHTML = `<div class="math-content space-y-1.5">${formatStructuredFeedbackHtml(overallText)}</div>`;
         }
 
         const anyEp = data.question_results.some((qr) => qr.error_propagation_detected);
@@ -1722,7 +2003,7 @@
           const qLines = (eq && eq.lines) ? eq.lines : [];
 
           const qWrap = document.createElement('div');
-          qWrap.className = 'em-card p-4 space-y-2';
+          qWrap.className = 'em-card p-4 space-y-2.5';
           qWrap.dataset.qid = qr.question_id;
           const qEarned = Number(qr.suggested_score ?? qr.earned_points ?? 0);
           const qMax = Number(qr.total_points ?? qr.max_score ?? 0);
@@ -1740,6 +2021,9 @@
             return `<button onclick="jumpToSourceFile('${safeFnJs}')" title="Bấm để xem ảnh ${safeFnTitle}" class="px-1.5 py-0.5 rounded bg-sky-600/25 hover:bg-sky-600/50 text-sky-200 border border-sky-500/40 text-[10px] font-mono transition"><i class="fa-solid fa-image mr-1"></i>${shortName}</button>`;
           }).join(' ');
 
+          const isAdvanced = String(qr.difficulty_level || '').toLowerCase() === 'advanced';
+          const isUnsolved = Boolean(qr.is_unsolved);
+
           const headerDiv = document.createElement('div');
           headerDiv.className = 'flex items-start justify-between gap-3 pb-2 border-b-[1.5px] border-slate-800';
           headerDiv.innerHTML = `
@@ -1748,15 +2032,73 @@
             <div class="space-y-1 min-w-0">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="text-sm font-bold text-slate-100">${escapeHtml(qr.question_id)}</span>
+                ${isAdvanced ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/45">⭐ Nâng cao</span>' : ''}
+                ${isUnsolved ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-700/80 text-slate-300 border border-slate-600">⚪ Chưa làm</span>' : ''}
+                ${qr.error_propagation_detected ? '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">Chấm nối tiếp</span>' : ''}
+                ${qr.needs_review ? '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">⚠ Cần xem</span>' : ''}
                 ${srcFiles.length > 1 ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-mono">Ghép ' + srcFiles.length + ' ảnh</span>' : ''}
                 ${srcBtnsHtml}
               </div>
-              ${eq && eq.question_text ? `<p class="text-[11px] text-slate-400 italic math-content">Đề nhận diện: ${formatMathSnippet(eq.question_text)}</p>` : ''}
+              ${eq && eq.question_text ? `<p class="text-[11px] text-slate-400 math-content">Đề nhận diện: ${formatMathSnippet(eq.question_text)}</p>` : ''}
             </div>
             </div>
             <span class="font-mono text-sm font-bold ${qColor} shrink-0">${(qr.suggested_score || qr.earned_points || 0).toFixed(2)}<span class="text-slate-500"> / ${(qr.total_points || qr.max_score || 0).toFixed(2)}đ</span></span>
           `;
           qWrap.appendChild(headerDiv);
+
+          const revReasons = Array.isArray(qr.review_reasons) ? qr.review_reasons.filter(Boolean) : [];
+          if (qr.needs_review || revReasons.length > 0) {
+            const revBox = document.createElement('div');
+            revBox.className = 'p-2 rounded-lg bg-amber-500/15 border border-amber-500/40 text-[11px] text-amber-200 leading-snug math-content';
+            const reasonStr = revReasons.length ? revReasons.join(' · ') : 'AI đề nghị giáo viên đối soát lại câu này.';
+            revBox.innerHTML = `<i class="fa-solid fa-circle-exclamation mr-1"></i><strong>Cần đối soát:</strong> ${formatMathHtml(reasonStr)}`;
+            qWrap.appendChild(revBox);
+          }
+
+          // Feature #2 (v1.4.0): Deterministic Vector SVG Geometry Viewer when geometry_diagram is present
+          if (qr.geometry_diagram && Array.isArray(qr.geometry_diagram.points) && qr.geometry_diagram.points.length >= 2 && window.EduMarkGeometryRenderer) {
+            const gCard = document.createElement('div');
+            gCard.className = 'rounded-xl border border-sky-500/35 bg-slate-950/60 p-2.5 space-y-2';
+            const gTop = document.createElement('div');
+            gTop.className = 'flex items-center justify-between gap-2';
+            const gTitle = document.createElement('span');
+            gTitle.className = 'text-[11px] font-bold text-sky-300 truncate';
+            gTitle.textContent = '📐 ' + (qr.geometry_diagram.title || `Hình dựng vector (${qr.question_id || 'Hình học'})`);
+            gTop.appendChild(gTitle);
+
+            const svgDlBtn = document.createElement('button');
+            svgDlBtn.type = 'button';
+            svgDlBtn.className = 'text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 shrink-0';
+            svgDlBtn.textContent = '⬇ Tải SVG';
+            svgDlBtn.onclick = () => {
+              const svgText = window.EduMarkGeometryRenderer.serializePrintSvg(qr.geometry_diagram);
+              const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(blob);
+              a.download = `EduMark_${String(qr.question_id || 'HinhHoc').replace(/\s+/g, '_')}.svg`;
+              document.body.appendChild(a);
+              a.click();
+              setTimeout(() => {
+                try { document.body.removeChild(a); } catch (_) {}
+                try { URL.revokeObjectURL(a.href); } catch (_) {}
+              }, 1200);
+            };
+            gTop.appendChild(svgDlBtn);
+            gCard.appendChild(gTop);
+
+            const svgHost = document.createElement('div');
+            svgHost.className = 'w-full max-h-64 rounded-xl overflow-hidden border border-slate-700/80';
+            window.EduMarkGeometryRenderer.renderIntoContainer(svgHost, qr.geometry_diagram, { mode: 'theme' });
+            gCard.appendChild(svgHost);
+
+            if (qr.geometry_diagram.notes) {
+              const noteEl = document.createElement('p');
+              noteEl.className = 'text-[10.5px] text-slate-400 leading-snug math-content';
+              noteEl.innerHTML = formatMathHtml(qr.geometry_diagram.notes);
+              gCard.appendChild(noteEl);
+            }
+            qWrap.appendChild(gCard);
+          }
 
           // Khối gập xem chữ viết tay riêng của câu này ngay cạnh điểm
           if (qLines.length > 0) {
@@ -1781,30 +2123,71 @@
             const badgeClass = isPassed ? 'text-emerald-400 bg-emerald-950/60 border-emerald-800' :
                                isPartial ? 'text-amber-400 bg-amber-950/60 border-amber-800' :
                                'text-rose-400 bg-rose-950/60 border-rose-800';
-            const icon = isPassed ? '<i class="fa-solid fa-circle-check text-emerald-400 mr-1.5"></i>' :
-                         isPartial ? '<i class="fa-solid fa-circle-half-stroke text-amber-400 mr-1.5"></i>' :
-                         '<i class="fa-solid fa-circle-xmark text-rose-400 mr-1.5"></i>';
+            const icon = isPassed ? '<i class="fa-solid fa-circle-check text-emerald-400 mr-1.5 shrink-0 mt-0.5"></i>' :
+                         isPartial ? '<i class="fa-solid fa-circle-half-stroke text-amber-400 mr-1.5 shrink-0 mt-0.5"></i>' :
+                         '<i class="fa-solid fa-circle-xmark text-rose-400 mr-1.5 shrink-0 mt-0.5"></i>';
 
             const card = document.createElement('div');
             card.className = 'bg-slate-900/70 border border-slate-700/70 rounded-lg p-2.5';
             const critName = c.name ? `${idx + 1}. ${c.name}` : `${idx + 1}. ${c.criterion_id}`;
             card.innerHTML = `
-              <div class="flex items-center justify-between text-xs mb-1">
+              <div class="flex items-center justify-between text-xs mb-1 gap-2">
                 <span class="font-semibold text-slate-200 math-content">${formatMathSnippet(critName)}</span>
-                <span class="${badgeClass} px-2 py-0.5 rounded font-mono font-bold text-[11px] border">
+                <span class="${badgeClass} px-2 py-0.5 rounded font-mono font-bold text-[11px] border shrink-0">
                   ${c.earned_points || c.score} / ${c.max_points || c.max_score}đ
                 </span>
               </div>
-              <p class="text-[11px] text-slate-400 leading-relaxed">${icon} <span class="math-content">${formatMathSnippet(c.feedback)}</span></p>
+              <div class="flex items-start text-[11px] text-slate-300 leading-relaxed">${icon}<div class="min-w-0 flex-1 math-content">${formatStructuredFeedbackHtml(c.feedback || '')}</div></div>
             `;
             qWrap.appendChild(card);
           });
 
           if (qr.teacher_summary_comment) {
-            const cmt = document.createElement('p');
-            cmt.className = 'text-[11px] text-indigo-200/80 italic pt-1 math-content';
-            cmt.innerHTML = `<i class="fa-solid fa-comment text-indigo-400 mr-1"></i>${formatMathSnippet(qr.teacher_summary_comment)}`;
+            const cmt = document.createElement('div');
+            cmt.className = 'p-2.5 rounded-lg bg-slate-900/75 border border-slate-700/80 text-[11.5px] text-slate-200 leading-relaxed math-content';
+            cmt.innerHTML = formatStructuredFeedbackHtml(qr.teacher_summary_comment);
             qWrap.appendChild(cmt);
+          }
+
+          // Feature #3 (v1.4.0): Collapsible Hints & Suggested Solution when non-empty
+          const hintSteps = Array.isArray(qr.hint_steps) ? qr.hint_steps.map((s) => String(s || '').trim()).filter(Boolean) : [];
+          const suggestedSol = String(qr.suggested_solution || '').trim();
+          if (hintSteps.length > 0 || suggestedSol) {
+            const hintDetails = document.createElement('details');
+            hintDetails.className = 'rounded-xl border border-indigo-500/35 bg-indigo-950/30 overflow-hidden';
+            hintDetails.open = false;
+
+            const hintSum = document.createElement('summary');
+            hintSum.className = 'cursor-pointer px-3 py-2 flex items-center justify-between gap-2 text-[11.5px] font-bold text-indigo-300 select-none';
+            hintSum.innerHTML = `
+              <span class="flex items-center gap-1.5"><i class="fa-solid fa-lightbulb text-amber-300 text-[11px]"></i><span>💡 Gợi ý &amp; Hướng dẫn giải</span></span>
+              <span class="text-[10px] font-mono text-slate-400 shrink-0">${hintSteps.length ? (hintSteps.length + ' bước') : 'Lời giải'}</span>
+            `;
+            hintDetails.appendChild(hintSum);
+
+            const hintBody = document.createElement('div');
+            hintBody.className = 'px-3 pb-3 pt-1.5 space-y-2 text-[11.5px] text-slate-200 leading-relaxed border-t border-indigo-500/20 math-content';
+            if (hintSteps.length > 0) {
+              const ol = document.createElement('ol');
+              ol.className = 'list-decimal list-inside space-y-1';
+              hintSteps.forEach((step) => {
+                const li = document.createElement('li');
+                li.innerHTML = formatMathSnippet(step);
+                ol.appendChild(li);
+              });
+              hintBody.appendChild(ol);
+            }
+            if (suggestedSol) {
+              const solBox = document.createElement('div');
+              solBox.className = 'p-2.5 rounded-lg bg-slate-900/75 border border-slate-700/80 space-y-1';
+              solBox.innerHTML = `
+                <div class="text-[10.5px] font-bold uppercase tracking-wider text-emerald-300">Hướng dẫn giải chuẩn</div>
+                <div class="text-[11.5px] text-slate-200 leading-relaxed math-content">${formatStructuredFeedbackHtml(suggestedSol)}</div>
+              `;
+              hintBody.appendChild(solBox);
+            }
+            hintDetails.appendChild(hintBody);
+            qWrap.appendChild(hintDetails);
           }
 
           criteriaList.appendChild(qWrap);
@@ -1865,44 +2248,490 @@
       renderAllMath();
     }
 
-    // Upload & Grade function
-    async function uploadAndGradeFile(file, studentName = 'Học sinh') {
-      const loadingPill = document.getElementById('loading-pill');
-      loadingPill.classList.remove('hidden');
+    // ===================== DESKTOP LIVE UPLOAD PROGRESS & AI ETA CONTROLLER =====================
+    const DESK_STAGE_ORDER = ['upload', 'ocr', 'math_verify', 'grading', 'forensic_pass2'];
+    let desktopActiveJob = null;
+    let desktopPreviewObjectUrl = null;
 
-      // Preview local image immediately
+    function mapDesktopBackendStage(stage) {
+      const s = String(stage || '').toLowerCase();
+      if (s === 'upload' || s === 'queued' || s === 'preprocess') return 'upload';
+      if (s === 'ocr') return 'ocr';
+      if (s === 'math_verify') return 'math_verify';
+      if (s === 'grading') return 'grading';
+      if (s === 'forensic_pass2' || s === 'done' || s === 'completed') return 'forensic_pass2';
+      return 'upload';
+    }
+
+    function formatDesktopEtaLabel(etaSeconds, pct, stage) {
+      const s = String(stage || '').toLowerCase();
+      if (s === 'done' || s === 'completed' || Number(pct) >= 99) {
+        return 'Đang nhận kết quả...';
+      }
+      if (s === 'forensic_pass2' || Number(pct) >= 92) {
+        return 'Đang hoàn tất bước cuối...';
+      }
+      const eta = Number(etaSeconds);
+      if (!Number.isFinite(eta) || eta <= 0) {
+        return 'Đang tính thời gian dự kiến...';
+      }
+      if (eta <= 3) {
+        return 'Đang hoàn tất bước cuối...';
+      }
+      const rounded = Math.ceil(eta);
+      if (rounded >= 60) {
+        const m = Math.floor(rounded / 60);
+        const sec = rounded % 60;
+        return `Dự kiến còn: ~${m}p${sec > 0 ? sec + 's' : ''}`;
+      }
+      return `Dự kiến còn: ~${rounded}s`;
+    }
+
+    function formatDesktopElapsedLabel(startedAtMs) {
+      const sec = startedAtMs ? Math.max(0, Math.floor((Date.now() - Number(startedAtMs)) / 1000)) : 0;
+      if (sec >= 60) {
+        return `Đã chạy: ${Math.floor(sec / 60)}p${sec % 60}s`;
+      }
+      return `Đã chạy: ${sec}s`;
+    }
+
+    function formatDesktopBytes(bytes) {
+      const n = Number(bytes) || 0;
+      if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+      if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+      return `${n} B`;
+    }
+
+    function renderDesktopGradeProgress(state) {
+      const card = document.getElementById('desktop-grade-progress-card');
+      const loadingPill = document.getElementById('loading-pill');
+      const bannerEl = document.getElementById('desk-grade-phase-banner');
+      const detailEl = document.getElementById('desk-grade-stage-detail');
+      const pctEl = document.getElementById('desk-grade-progress-pct');
+      const barEl = document.getElementById('desk-grade-progress-bar');
+      const elapsedEl = document.getElementById('desk-grade-elapsed');
+      const etaEl = document.getElementById('desk-grade-eta');
+      const subMetaEl = document.getElementById('desk-grade-submeta');
+
+      const isUploadPhase = state.phase === 'uploading';
+      const pct = Math.max(0, Math.min(100, Math.round(Number(state.progress_pct) || 0)));
+      const detailText = state.detail || (isUploadPhase ? 'Đang tải ảnh lên máy chủ...' : 'AI đang phân tích bài làm...');
+      const etaText = isUploadPhase
+        ? (state.upload_eta_text || 'Đang tải lên máy chủ...')
+        : formatDesktopEtaLabel(state.eta_seconds, pct, state.stage);
+
+      if (card) {
+        const wasHidden = card.classList.contains('hidden');
+        card.classList.remove('hidden');
+        if (wasHidden) {
+          const rightScroll = document.getElementById('right-scroll');
+          if (rightScroll) rightScroll.scrollTop = 0;
+        }
+      }
+
+      if (bannerEl) {
+        if (isUploadPhase) {
+          bannerEl.className = 'rounded-xl p-2.5 text-xs font-semibold leading-relaxed bg-amber-500/15 border border-amber-500/45 text-amber-200';
+          const upPct = Math.max(0, Math.min(100, Math.round(Number(state.upload_pct) || 0)));
+          const nPages = Number(state.total_pages) || 1;
+          const bytesStr = state.upload_bytes_total > 0
+            ? ` (${formatDesktopBytes(state.upload_bytes_loaded)}/${formatDesktopBytes(state.upload_bytes_total)})`
+            : '';
+          bannerEl.textContent = `📤 Đang tải ${nPages} tệp bài làm lên máy chủ (${upPct}%${bytesStr})...`;
+        } else {
+          bannerEl.className = 'rounded-xl p-2.5 text-xs font-semibold leading-relaxed bg-emerald-500/15 border border-emerald-500/45 text-emerald-200';
+          bannerEl.textContent = '✅ Ảnh đã lên máy chủ — AI đang đọc chữ, kiểm toán SymPy và chấm theo barem (có thể chuyển tab thoải mái).';
+        }
+      }
+
+      if (detailEl) detailEl.textContent = detailText;
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (barEl) {
+        barEl.style.width = `${Math.max(4, pct)}%`;
+        barEl.className = isUploadPhase
+          ? 'h-full bg-amber-400 transition-all duration-200'
+          : (pct >= 100 ? 'h-full bg-emerald-500 transition-all duration-300' : 'h-full bg-indigo-500 transition-all duration-300');
+      }
+      if (elapsedEl) elapsedEl.textContent = formatDesktopElapsedLabel(state.started_at_ms);
+      if (etaEl) etaEl.textContent = etaText;
+      if (subMetaEl) {
+        subMetaEl.textContent = state.submeta || (Number(state.total_pages) > 0 ? `Phạm vi: ${state.total_pages} trang/ảnh` : '');
+      }
+
+      const activeStep = isUploadPhase ? 'upload' : mapDesktopBackendStage(state.stage);
+      const activeIdx = DESK_STAGE_ORDER.indexOf(activeStep);
+      const doneAll = String(state.stage || '').toLowerCase() === 'done' || String(state.status || '').toLowerCase() === 'completed';
+      document.querySelectorAll('#desk-grade-stepper [data-step]').forEach((el) => {
+        const stepKey = el.dataset.step;
+        const idx = DESK_STAGE_ORDER.indexOf(stepKey);
+        if (stepKey === 'ocr') {
+          const comp = Number(state.completed_pages) || 0;
+          const tot = Number(state.total_pages) || 0;
+          el.textContent = (tot > 0 && (idx <= activeIdx || doneAll))
+            ? `Đọc ${Math.min(comp, tot)}/${tot}`
+            : 'Đọc trang';
+        }
+        if (doneAll || idx < activeIdx) {
+          el.className = 'rounded-lg py-1.5 px-1 bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 truncate';
+        } else if (idx === activeIdx) {
+          el.className = 'rounded-lg py-1.5 px-1 bg-indigo-600/30 border border-indigo-400 text-indigo-100 font-bold truncate';
+        } else {
+          el.className = 'rounded-lg py-1.5 px-1 bg-slate-800/80 border border-slate-700 text-slate-400 truncate';
+        }
+      });
+
+      if (loadingPill) {
+        loadingPill.classList.remove('hidden');
+        const shortEta = isUploadPhase
+          ? `Tải ${Math.max(0, Math.round(Number(state.upload_pct) || 0))}%`
+          : etaText.replace('Dự kiến còn: ', '');
+        loadingPill.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${pct}% · ${escapeHtml(shortEta)}`;
+      }
+    }
+
+    function stopDesktopProgressTimers(jobRef) {
+      const target = jobRef || desktopActiveJob;
+      if (!target) return;
+      if (target.pollTimer) {
+        clearInterval(target.pollTimer);
+        target.pollTimer = null;
+      }
+      if (target.tickTimer) {
+        clearInterval(target.tickTimer);
+        target.tickTimer = null;
+      }
+    }
+
+    function hideDesktopGradeProgress() {
+      if (desktopActiveJob) {
+        stopDesktopProgressTimers(desktopActiveJob);
+        desktopActiveJob = null;
+      }
+      const card = document.getElementById('desktop-grade-progress-card');
+      if (card) card.classList.add('hidden');
+      const loadingPill = document.getElementById('loading-pill');
+      if (loadingPill) {
+        loadingPill.classList.add('hidden');
+        loadingPill.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>Đang phân tích AI...';
+      }
+    }
+
+    function startDesktopProgressTicker(job) {
+      if (!job) return;
+      if (job.tickTimer) clearInterval(job.tickTimer);
+      job.tickTimer = setInterval(() => {
+        if (!desktopActiveJob || desktopActiveJob !== job || job.cancelled) {
+          clearInterval(job.tickTimer);
+          job.tickTimer = null;
+          return;
+        }
+        const now = Date.now();
+        if (job.phase === 'grading') {
+          if (job.isFallbackEstimate) {
+            const elapsedSec = Math.max(0, (now - job.started_at_ms) / 1000);
+            const estTotal = Math.max(15, Number(job.estimatedTotalSec) || 25);
+            const ratio = Math.min(0.92, elapsedSec / estTotal);
+            job.progress_pct = Math.max(job.progress_pct || 12, Math.round(12 + ratio * 80));
+            job.eta_seconds = Math.max(4, Math.ceil(estTotal - elapsedSec));
+            if (ratio < 0.45) {
+              job.stage = 'ocr';
+              job.detail = `Đang OCR & phân tích ${job.total_pages} ảnh/tệp bài làm...`;
+            } else if (ratio < 0.72) {
+              job.stage = 'math_verify';
+              job.detail = 'Đang đối chiếu biểu thức SymPy & lập luận...';
+            } else {
+              job.stage = 'grading';
+              job.detail = 'AI đang tổng hợp điểm & nhận xét khoa học...';
+            }
+            renderDesktopGradeProgress(job);
+            return;
+          }
+          if (Number.isFinite(Number(job.lastEtaSeconds)) && job.lastEtaAtMs) {
+            const deltaSec = (now - job.lastEtaAtMs) / 1000;
+            const liveEta = Math.max(3, Math.round(Number(job.lastEtaSeconds) - deltaSec));
+            job.eta_seconds = liveEta;
+          }
+        }
+        const elapsedEl = document.getElementById('desk-grade-elapsed');
+        if (elapsedEl) elapsedEl.textContent = formatDesktopElapsedLabel(job.started_at_ms);
+        const etaEl = document.getElementById('desk-grade-eta');
+        if (etaEl && job.phase === 'grading') {
+          etaEl.textContent = formatDesktopEtaLabel(job.eta_seconds, job.progress_pct, job.stage);
+        }
+        const loadingPill = document.getElementById('loading-pill');
+        if (loadingPill && !loadingPill.classList.contains('hidden')) {
+          const pct = Math.max(0, Math.min(100, Math.round(Number(job.progress_pct) || 0)));
+          const shortEta = job.phase === 'uploading'
+            ? `Tải ${Math.max(0, Math.round(Number(job.upload_pct) || 0))}%`
+            : formatDesktopEtaLabel(job.eta_seconds, pct, job.stage).replace('Dự kiến còn: ', '');
+          loadingPill.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${pct}% · ${escapeHtml(shortEta)}`;
+        }
+      }, 1000);
+    }
+
+    function uploadDesktopFormWithProgress(url, formData, jobRef, onProgress) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        if (jobRef) jobRef.xhr = xhr;
+        xhr.open('POST', url, true);
+        if (window.EduMarkAccess && typeof window.EduMarkAccess.getInjectedHeadersForPath === 'function') {
+          const hdrs = window.EduMarkAccess.getInjectedHeadersForPath(url);
+          Object.keys(hdrs).forEach((k) => {
+            try { xhr.setRequestHeader(k, hdrs[k]); } catch (_) {}
+          });
+        }
+        xhr.upload.onprogress = (ev) => {
+          if (typeof onProgress === 'function') {
+            onProgress(ev.loaded || 0, ev.total || 0);
+          }
+        };
+        xhr.onload = () => {
+          if (jobRef) jobRef.xhr = null;
+          let data = {};
+          try {
+            data = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+          } catch (_) {
+            data = {};
+          }
+          if (xhr.status === 403) {
+            const detail = (data && data.detail && typeof data.detail === 'object') ? data.detail : data;
+            if (detail && (detail.error_code === 'E009' || detail.error_code === 'E010') && window.EduMarkAccess) {
+              window.EduMarkAccess.openAccessGateModal(detail);
+            }
+          }
+          resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, data });
+        };
+        xhr.onerror = () => {
+          if (jobRef) jobRef.xhr = null;
+          reject(new Error('Không thể kết nối máy chủ khi tải bài lên.'));
+        };
+        xhr.onabort = () => {
+          if (jobRef) jobRef.xhr = null;
+          const err = new Error('Đã hủy phiên chấm.');
+          err.isCancelled = true;
+          reject(err);
+        };
+        xhr.send(formData);
+      });
+    }
+
+    async function runDesktopAsyncGradeJob({ url, formData, totalPages, submeta, mode }) {
+      const job = {
+        phase: 'uploading',
+        mode: mode || 'single',
+        stage: 'upload',
+        progress_pct: 2,
+        upload_pct: 0,
+        upload_bytes_loaded: 0,
+        upload_bytes_total: 0,
+        total_pages: totalPages || 1,
+        completed_pages: 0,
+        started_at_ms: Date.now(),
+        eta_seconds: Math.max(12, (totalPages || 1) * 8),
+        lastEtaSeconds: null,
+        lastEtaAtMs: 0,
+        detail: `Đang tải ${totalPages || 1} ảnh lên máy chủ...`,
+        submeta: submeta || '',
+        jobId: null,
+        jobSecret: null,
+        xhr: null,
+        abortController: null,
+        pollTimer: null,
+        tickTimer: null,
+        cancelled: false,
+        isFallbackEstimate: false,
+      };
+      desktopActiveJob = job;
+      renderDesktopGradeProgress(job);
+      startDesktopProgressTicker(job);
+
+      const uploadStartMs = Date.now();
+      const upRes = await uploadDesktopFormWithProgress(url, formData, job, (loaded, total) => {
+        if (job.cancelled) return;
+        const pctRaw = total > 0 ? (loaded / total) * 100 : 50;
+        job.upload_pct = Math.min(100, Math.round(pctRaw));
+        job.upload_bytes_loaded = loaded;
+        job.upload_bytes_total = total;
+        job.progress_pct = Math.max(2, Math.min(10, Math.round(2 + (pctRaw / 100) * 8)));
+        const elapsedUpSec = (Date.now() - uploadStartMs) / 1000;
+        if (total > 0 && loaded > 0 && elapsedUpSec > 0.3 && loaded < total) {
+          const remUp = Math.ceil(((total - loaded) / (loaded / elapsedUpSec)));
+          job.upload_eta_text = remUp > 1 ? `Tải lên còn: ~${remUp}s` : 'Sắp tải xong...';
+        } else {
+          job.upload_eta_text = 'Đang gửi ảnh lên máy chủ...';
+        }
+        job.detail = `Đang tải ${job.total_pages} tệp bài làm (${job.upload_pct}%)...`;
+        renderDesktopGradeProgress(job);
+      });
+
+      if (job.cancelled) {
+        const err = new Error('Đã hủy phiên chấm.');
+        err.isCancelled = true;
+        throw err;
+      }
+
+      if (!upRes.ok) {
+        const d = upRes.data && upRes.data.detail;
+        const msg = (d && d.message) ? d.message : (d ? JSON.stringify(d) : `Lỗi máy chủ (${upRes.status})`);
+        throw new Error(msg);
+      }
+
+      const initData = upRes.data || {};
+      job.jobId = initData.job_id;
+      job.jobSecret = initData.job_secret;
+      job.phase = 'grading';
+      job.stage = initData.stage || 'preprocess';
+      job.progress_pct = Math.max(10, Number(initData.progress_pct) || 10);
+      job.detail = initData.detail || 'Đã nhận ảnh, đang khởi chạy pipeline AI...';
+      job.completed_pages = Number(initData.completed_pages) || 0;
+      job.total_pages = Number(initData.total_pages) || job.total_pages;
+      job.eta_seconds = Number(initData.eta_seconds) || Math.max(12, job.total_pages * 8);
+      job.lastEtaSeconds = job.eta_seconds;
+      job.lastEtaAtMs = Date.now();
+      renderDesktopGradeProgress(job);
+
+      // Poll backend stage + ETA until completed / failed / cancelled
+      while (!job.cancelled) {
+        await new Promise((r) => setTimeout(r, 1400));
+        if (job.cancelled) break;
+
+        const pollRes = await fetch(`/api/v1/submissions/jobs/${encodeURIComponent(job.jobId)}`, {
+          headers: { 'X-Job-Secret': job.jobSecret || '' },
+          cache: 'no-store',
+        });
+        const pdata = await pollRes.json().catch(() => ({}));
+        if (!pollRes.ok) {
+          const pd = pdata && pdata.detail;
+          throw new Error((pd && pd.message) || `Không lấy được tiến độ (${pollRes.status})`);
+        }
+
+        job.stage = pdata.stage || job.stage;
+        job.status = pdata.status;
+        job.progress_pct = Math.max(job.progress_pct, Number(pdata.progress_pct) || 0);
+        job.detail = pdata.detail || job.detail;
+        job.completed_pages = Number(pdata.completed_pages) || 0;
+        job.total_pages = Number(pdata.total_pages) || job.total_pages;
+        job.eta_seconds = Number(pdata.eta_seconds);
+        job.lastEtaSeconds = Number.isFinite(job.eta_seconds) ? job.eta_seconds : null;
+        job.lastEtaAtMs = Date.now();
+        renderDesktopGradeProgress(job);
+
+        if (pdata.status === 'completed') {
+          const claimRes = await fetch(`/api/v1/submissions/jobs/${encodeURIComponent(job.jobId)}/claim`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ job_secret: job.jobSecret || '' }),
+          });
+          const cdata = await claimRes.json().catch(() => ({}));
+          if (!claimRes.ok || !cdata.result) {
+            const cd = cdata && cdata.detail;
+            throw new Error((cd && cd.message) || 'Không thể nhận kết quả chấm bài.');
+          }
+          job.stage = 'done';
+          job.progress_pct = 100;
+          job.detail = 'Hoàn tất chấm bài!';
+          renderDesktopGradeProgress(job);
+          return cdata.result;
+        }
+        if (pdata.status === 'failed') {
+          throw new Error(pdata.message || pdata.error || 'AI chấm bài gặp lỗi.');
+        }
+        if (pdata.status === 'cancelled') {
+          const err = new Error('Đã hủy phiên chấm.');
+          err.isCancelled = true;
+          throw err;
+        }
+      }
+
+      const cancelErr = new Error('Đã hủy phiên chấm.');
+      cancelErr.isCancelled = true;
+      throw cancelErr;
+    }
+
+    async function cancelDesktopGradeJob() {
+      const job = desktopActiveJob;
+      if (!job) return;
+      job.cancelled = true;
+      if (job.xhr) {
+        try { job.xhr.abort(); } catch (_) {}
+      }
+      if (job.abortController) {
+        try { job.abortController.abort(); } catch (_) {}
+      }
+      if (job.jobId && job.jobSecret) {
+        try {
+          await fetch(`/api/v1/submissions/jobs/${encodeURIComponent(job.jobId)}`, {
+            method: 'DELETE',
+            headers: { 'X-Job-Secret': job.jobSecret },
+          });
+        } catch (_) {}
+      }
+      hideDesktopGradeProgress();
+    }
+
+    // Upload & Grade function (supports 1..10 pages with live Upload % + AI ETA)
+    async function uploadAndGradeFiles(filesInput, studentName = 'Học sinh') {
+      const files = Array.from(filesInput || []).filter(Boolean);
+      if (!files.length) return;
+      if (desktopActiveJob) {
+        alert('Đang có phiên chấm AI đang chạy. Vui lòng đợi hoàn tất hoặc bấm "Hủy chấm".');
+        return;
+      }
+      if (files.length > 10) {
+        alert('Một bài nộp tối đa 10 trang. Để chấm nhiều bài cả lớp (>10 ảnh), vui lòng dùng mục "Chấm cả folder lớp".');
+        return;
+      }
+
+      // Preview local first image immediately
+      const firstFile = files[0];
       const placeholder = document.getElementById('image-placeholder');
       const img = document.getElementById('paper-image');
       placeholder.classList.add('hidden');
-      img.classList.remove('hidden');
-      img.src = URL.createObjectURL(file);
-      resetZoom();
+      if (desktopPreviewObjectUrl) {
+        try { URL.revokeObjectURL(desktopPreviewObjectUrl); } catch (_) {}
+        desktopPreviewObjectUrl = null;
+      }
+      if (/^image\//i.test(firstFile.type) || /\.(jpg|jpeg|png|webp|bmp|gif)$/i.test(firstFile.name || '')) {
+        desktopPreviewObjectUrl = URL.createObjectURL(firstFile);
+        img.classList.remove('hidden');
+        img.src = desktopPreviewObjectUrl;
+        resetZoom();
+      } else {
+        img.classList.add('hidden');
+      }
 
       const formData = new FormData();
-      formData.append('file', file);
-      formData.append('student_name', studentName);
+      files.forEach((f) => formData.append('files', f, f.name || 'page.jpg'));
+      formData.append('student_name', studentName || 'Học sinh');
       const examSelect = document.getElementById('input-exam-id');
       const selectedExam = examSelect ? examSelect.value : 'AUTO';
       formData.append('exam_id', selectedExam || 'AUTO');
+      formData.append('persist', 'true');
+      formData.append('grading_strictness', 'lenient');
 
       try {
-        const response = await fetch('/api/v1/submissions/grade', {
-          method: 'POST',
-          body: formData,
+        const data = await runDesktopAsyncGradeJob({
+          url: '/api/v1/submissions/grade-multipage-async',
+          formData,
+          totalPages: files.length,
+          submeta: `${studentName || 'Học sinh'} · ${files.length} tệp`,
+          mode: 'single',
         });
-
-        if (!response.ok) {
-          const errData = await response.json();
-          throw new Error(errData.detail ? JSON.stringify(errData.detail) : 'Lỗi xử lý');
-        }
-
-        const data = await response.json();
+        hideDesktopGradeProgress();
+        document.getElementById('class-batch-bar').classList.add('hidden');
         renderGradingRecord(data);
+        loadHomeRecent();
       } catch (err) {
-        alert('Lỗi chấm bài: ' + err.message);
-      } finally {
-        loadingPill.classList.add('hidden');
+        hideDesktopGradeProgress();
+        if (!err || !err.isCancelled) {
+          alert('Lỗi chấm bài: ' + (err && err.message ? err.message : 'Lỗi không xác định'));
+        }
       }
+    }
+
+    async function uploadAndGradeFile(file, studentName = 'Học sinh') {
+      if (!file) return;
+      return uploadAndGradeFiles([file], studentName);
     }
 
     async function submitGradeUpload() {
@@ -1912,15 +2741,16 @@
       const errBox = document.getElementById('upload-error');
 
       if (!fileInput.files || fileInput.files.length === 0) {
-        errBox.textContent = 'Vui lòng chọn 1 tệp ảnh hoặc PDF!';
+        errBox.textContent = 'Vui lòng chọn ít nhất 1 tệp ảnh hoặc PDF!';
         errBox.classList.remove('hidden');
         return;
       }
 
+      errBox.classList.add('hidden');
       btn.disabled = true;
       btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Đang tải...`;
       closeUploadModal();
-      await uploadAndGradeFile(fileInput.files[0], studentName);
+      await uploadAndGradeFiles(Array.from(fileInput.files), studentName);
       btn.disabled = false;
       btn.innerHTML = `<i class="fa-solid fa-bolt"></i> Bắt đầu chấm AI`;
     }
@@ -1937,9 +2767,12 @@
         submission_id: 'sub_demo_01',
         student_name: 'Nguyễn Văn An (Lớp 9A1)',
         status: 'GRADED_DRAFT',
+        grading_strictness: 'lenient',
         cache_hit: true,
         ai_total_score: 1.0,
         final_score: 1.0,
+        total_points: 2.0,
+        overall_comment: 'Đạt 1/2đ (0/1 câu trọn điểm). Nắm được kỹ thuật quy đồng và giải phương trình nhưng thiếu điều kiện xác định và bước đối chiếu nghiệm ở Q1.',
         quality: { is_blurry: false, blur_score: 543.6 },
         question_results: [
           {
@@ -1951,11 +2784,11 @@
             confidence: 0.95,
             confidence_level: 'green',
             error_propagation_detected: false,
-            teacher_summary_comment: 'Em nắm được phương pháp giải cơ bản, tuy nhiên thiếu bước đặt ĐKXĐ (x ≠ 2) và quên đối chiếu nghiệm trước khi kết luận!',
+            teacher_summary_comment: 'Đạt: Quy đồng mẫu thức và biến đổi tìm ra $x = 3$ đúng. | Lỗi sai: Thiếu bước đặt ĐKXĐ $x \\neq 2$ và chưa đối chiếu nghiệm trước khi kết luận. | Khắc phục: Luôn đặt ĐKXĐ ngay đầu bài và kiểm tra nghiệm tìm được có thỏa mãn ĐKXĐ hay không.',
             criteria_evaluations: [
-              { criterion_id: 'Q1_C1_DKXD', score: 0.0, max_score: 0.5, status: 'failed', feedback: 'Thiếu bước đặt điều kiện xác định (x ≠ 2).' },
+              { criterion_id: 'Q1_C1_DKXD', score: 0.0, max_score: 0.5, status: 'failed', feedback: 'Thiếu bước đặt điều kiện xác định $x \\neq 2$.' },
               { criterion_id: 'Q1_C2_BIEN_DOI', score: 1.0, max_score: 1.0, status: 'passed', feedback: 'Quy đồng mẫu thức và giải phương trình chính xác.' },
-              { criterion_id: 'Q1_C3_KET_LUAN', score: 0.0, max_score: 0.5, status: 'failed', feedback: 'Có tìm ra nghiệm x = 3 nhưng quên đối chiếu với ĐKXĐ.' }
+              { criterion_id: 'Q1_C3_KET_LUAN', score: 0.0, max_score: 0.5, status: 'failed', feedback: 'Tìm ra nghiệm $x = 3$ nhưng quên đối chiếu với ĐKXĐ.' }
             ]
           }
         ]
@@ -2230,70 +3063,160 @@
     async function submitFolderGrade() {
       const errBox = document.getElementById('folder-error');
       const btn = document.getElementById('btn-submit-folder');
-      const loadingPill = document.getElementById('loading-pill');
       const clusterMode = document.getElementById('folder-cluster-mode').value || 'smart';
       const studentName = document.getElementById('folder-student-name').value.trim() || 'Học sinh ẩn danh';
       const examId = document.getElementById('folder-exam-id').value || 'AUTO';
       errBox.classList.add('hidden');
 
+      if (desktopActiveJob) {
+        errBox.textContent = 'Đang có phiên chấm AI đang chạy. Vui lòng đợi hoặc bấm "Hủy chấm".';
+        errBox.classList.remove('hidden');
+        return;
+      }
+
+      // Validate input BEFORE closing folder modal
+      const isUploadTab = activeFolderTab === 'upload';
+      const imgs = isUploadTab ? selectedFolderFiles : [];
+      const folderPath = !isUploadTab ? document.getElementById('folder-path-input').value.trim() : '';
+
+      if (isUploadTab && !imgs.length) {
+        errBox.textContent = 'Lỗi: Vui lòng chọn hoặc kéo thả thư mục có ít nhất 1 file ảnh (.jpg, .png, .webp).';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      if (!isUploadTab && !folderPath) {
+        errBox.textContent = 'Lỗi: Vui lòng nhập đường dẫn thư mục local trên máy (vd: D:\\bai_thi\\hs1).';
+        errBox.classList.remove('hidden');
+        return;
+      }
+
       btn.disabled = true;
-      btn.innerHTML = clusterMode === 'smart'
-        ? '<i class="fa-solid fa-spinner fa-spin"></i> Đang OCR, xoay ảnh & tách từng Học sinh...'
-        : '<i class="fa-solid fa-spinner fa-spin"></i> Đang OCR song song & sắp câu...';
-      loadingPill.classList.remove('hidden');
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang khởi chạy...';
+      closeFolderModal();
 
       try {
-        let res;
-        if (activeFolderTab === 'upload') {
-          const imgs = selectedFolderFiles;
-          if (!imgs.length) {
-            throw new Error('Vui lòng chọn hoặc kéo thả thư mục có ít nhất 1 file ảnh (.jpg, .png, .webp).');
-          }
+        let data = null;
+
+        if (isUploadTab && clusterMode === 'smart') {
           const fd = new FormData();
           imgs.forEach((f) => fd.append('files', f, f.name));
           fd.append('exam_id', examId);
-          if (clusterMode === 'smart') {
-            res = await fetch('/api/v1/submissions/grade-folder-smart-upload', { method: 'POST', body: fd });
-          } else {
-            fd.append('student_name', studentName);
-            res = await fetch('/api/v1/submissions/grade-folder-upload', { method: 'POST', body: fd });
-          }
-        } else {
-          const folderPath = document.getElementById('folder-path-input').value.trim();
-          if (!folderPath) {
-            throw new Error('Vui lòng nhập đường dẫn thư mục local trên máy (vd: D:\\bai_thi\\hs1).');
-          }
-          const endpoint = clusterMode === 'smart' ? '/api/v1/submissions/grade-folder-smart-path' : '/api/v1/submissions/grade-folder-path';
-          res = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ folder_path: folderPath, exam_id: examId, student_name: studentName })
+          fd.append('persist', 'true');
+          fd.append('grading_strictness', 'lenient');
+          data = await runDesktopAsyncGradeJob({
+            url: '/api/v1/submissions/grade-folder-smart-upload-async',
+            formData: fd,
+            totalPages: imgs.length,
+            submeta: `Chấm cả lớp · ${imgs.length} ảnh`,
+            mode: 'class',
           });
+        } else if (isUploadTab && clusterMode === 'single' && imgs.length <= 10) {
+          const fd = new FormData();
+          imgs.forEach((f) => fd.append('files', f, f.name));
+          fd.append('exam_id', examId);
+          fd.append('student_name', studentName);
+          fd.append('persist', 'true');
+          fd.append('grading_strictness', 'lenient');
+          data = await runDesktopAsyncGradeJob({
+            url: '/api/v1/submissions/grade-multipage-async',
+            formData: fd,
+            totalPages: imgs.length,
+            submeta: `${studentName} · ${imgs.length} ảnh`,
+            mode: 'single',
+          });
+        } else {
+          // Fallback with real upload % (for >10 single-student images) + smooth estimated stage & ETA ticker
+          const estSec = isUploadTab ? Math.max(18, imgs.length * 6) : 30;
+          const job = {
+            phase: isUploadTab ? 'uploading' : 'grading',
+            mode: clusterMode === 'smart' ? 'class' : 'single',
+            stage: isUploadTab ? 'upload' : 'ocr',
+            progress_pct: isUploadTab ? 2 : 12,
+            upload_pct: 0,
+            upload_bytes_loaded: 0,
+            upload_bytes_total: 0,
+            total_pages: isUploadTab ? imgs.length : 1,
+            completed_pages: 0,
+            started_at_ms: Date.now(),
+            eta_seconds: estSec,
+            estimatedTotalSec: estSec,
+            isFallbackEstimate: !isUploadTab,
+            detail: isUploadTab
+              ? `Đang tải ${imgs.length} ảnh lên máy chủ...`
+              : `Đang quét & chấm thư mục ${folderPath}...`,
+            submeta: isUploadTab ? `${imgs.length} ảnh` : folderPath,
+            xhr: null,
+            abortController: null,
+            tickTimer: null,
+            cancelled: false,
+          };
+          desktopActiveJob = job;
+          renderDesktopGradeProgress(job);
+          startDesktopProgressTicker(job);
+
+          if (isUploadTab) {
+            const fd = new FormData();
+            imgs.forEach((f) => fd.append('files', f, f.name));
+            fd.append('exam_id', examId);
+            fd.append('student_name', studentName);
+            const upRes = await uploadDesktopFormWithProgress('/api/v1/submissions/grade-folder-upload', fd, job, (loaded, total) => {
+              if (job.cancelled) return;
+              const pctRaw = total > 0 ? (loaded / total) * 100 : 50;
+              job.upload_pct = Math.min(100, Math.round(pctRaw));
+              job.upload_bytes_loaded = loaded;
+              job.upload_bytes_total = total;
+              job.progress_pct = Math.max(2, Math.min(15, Math.round(2 + (pctRaw / 100) * 13)));
+              job.detail = `Đang tải ${imgs.length} ảnh (${job.upload_pct}%)...`;
+              if (job.upload_pct >= 100) {
+                job.phase = 'grading';
+                job.stage = 'ocr';
+                job.isFallbackEstimate = true;
+              }
+              renderDesktopGradeProgress(job);
+            });
+            if (!upRes.ok) {
+              const d = upRes.data && upRes.data.detail;
+              throw new Error((d && d.message) || JSON.stringify(d) || 'Lỗi chấm folder');
+            }
+            data = upRes.data;
+          } else {
+            const controller = new AbortController();
+            job.abortController = controller;
+            const endpoint = clusterMode === 'smart' ? '/api/v1/submissions/grade-folder-smart-path' : '/api/v1/submissions/grade-folder-path';
+            const res = await fetch(endpoint, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ folder_path: folderPath, exam_id: examId, student_name: studentName }),
+              signal: controller.signal,
+            });
+            data = await res.json();
+            if (!res.ok) {
+              const msg = (data.detail && data.detail.message) || JSON.stringify(data.detail) || 'Lỗi chấm folder';
+              throw new Error(msg);
+            }
+          }
         }
 
-        const data = await res.json();
-        if (!res.ok) {
-          const msg = (data.detail && data.detail.message) || JSON.stringify(data.detail) || 'Lỗi chấm folder';
-          throw new Error(msg);
-        }
-        closeFolderModal();
+        hideDesktopGradeProgress();
 
-        if (clusterMode === 'smart' && data.students && data.students.length > 0) {
+        if (clusterMode === 'smart' && data && data.students && data.students.length > 0) {
           renderGradingRecord(data.students[0]);
           renderClassBatchBar(data);
           switchRightTab('verify');
-        } else {
+        } else if (data) {
           document.getElementById('class-batch-bar').classList.add('hidden');
           renderGradingRecord(data);
           switchRightTab('verify');
         }
+        loadHomeRecent();
       } catch (err) {
-        errBox.textContent = 'Lỗi: ' + err.message;
-        errBox.classList.remove('hidden');
+        hideDesktopGradeProgress();
+        if (!err || (!err.isCancelled && err.name !== 'AbortError')) {
+          alert('Lỗi chấm folder: ' + (err && err.message ? err.message : 'Lỗi không xác định'));
+        }
       } finally {
         btn.disabled = false;
         btn.innerHTML = '<i class="fa-solid fa-bolt"></i> Chấm cả Folder ngay';
-        loadingPill.classList.add('hidden');
       }
     }
 

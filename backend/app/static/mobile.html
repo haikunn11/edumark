@@ -2724,7 +2724,7 @@
       s = s.replace(/\(\s*(-\d+)\s*\)\s*\/\s*(\d+)/g, '$\\frac{$1}{$2}$');
       // Standalone signed/unsigned numeric fractions: -3/4, 11/16, 1/12
       s = s.replace(
-        /(^|[^\\a-zA-Z0-9._/\uE000])(-?)(\d+)\/(\d+)(?![a-zA-Z0-9._/\uE001])/g,
+        /(^|[^\\a-zA-Z0-9._/\uE000])(-?)(\d+)\/(\d+)(?![a-zA-Z0-9_/\uE001]|\.\d)/g,
         (full, pre, sign, num, den) => `${pre}$${sign}\\frac{${num}}{${den}}$`
       );
       // Relational arrows & operators
@@ -2763,13 +2763,52 @@
       return mobEscapeHtml(formatMathTextForDisplay(rawText));
     }
 
+    function splitStructuredFeedbackSegments(rawText) {
+      const normalized = formatMathTextForDisplay(rawText).trim();
+      if (!normalized) return [];
+
+      // Protect $...$ / $$...$$ spans so absolute value bars like |x - 1| are never treated as row separators
+      const mathSpans = [];
+      const masked = normalized.replace(/(\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\])+\$)/g, (m) => {
+        const tok = `\uE002${mathSpans.length}\uE003`;
+        mathSpans.push(m);
+        return tok;
+      });
+      const restore = (str) => str.replace(/\uE002(\d+)\uE003/g, (_, idx) => mathSpans[Number(idx)] || '');
+
+      const labelSplit = masked.replace(
+        /\s*\|\s*(?=(?:Đạt|Lỗi sai|Thiếu sót|Sai sót|Khắc phục|Nhận xét)\s*:)/gi,
+        '\n'
+      );
+      return labelSplit
+        .split(/\r?\n+/)
+        .map((line) => restore(line).trim())
+        .filter(Boolean);
+    }
+
     function formatStructuredFeedbackHtml(rawText) {
-      let safe = formatMathHtml(rawText);
-      safe = safe.replace(/(^|\n|\|\s*)(Đạt\s*:)/g, '$1<strong class="text-emerald-300 font-bold">$2</strong>');
-      safe = safe.replace(/(^|\n|\|\s*)((?:Lỗi sai|Thiếu sót|Sai sót)\s*:)/g, '$1<strong class="text-rose-300 font-bold">$2</strong>');
-      safe = safe.replace(/(^|\n|\|\s*)(Khắc phục\s*:)/g, '$1<strong class="text-sky-300 font-bold">$2</strong>');
-      safe = safe.replace(/\n/g, '<br />');
-      return safe;
+      const segments = splitStructuredFeedbackSegments(rawText);
+      if (!segments.length) return '';
+
+      const renderRow = (seg) => {
+        const safeSeg = mobEscapeHtml(seg);
+        let m = safeSeg.match(/^(Đạt)\s*:\s*(.*)$/i);
+        if (m) {
+          return `<div class="flex items-start gap-2"><span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 mt-0.5">Đạt</span><span class="min-w-0 flex-1 leading-relaxed">${m[2]}</span></div>`;
+        }
+        m = safeSeg.match(/^(Lỗi sai|Thiếu sót|Sai sót)\s*:\s*(.*)$/i);
+        if (m) {
+          return `<div class="flex items-start gap-2"><span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/35 mt-0.5">${m[1]}</span><span class="min-w-0 flex-1 leading-relaxed">${m[2]}</span></div>`;
+        }
+        m = safeSeg.match(/^(Khắc phục)\s*:\s*(.*)$/i);
+        if (m) {
+          return `<div class="flex items-start gap-2"><span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 mt-0.5">Khắc phục</span><span class="min-w-0 flex-1 leading-relaxed">${m[2]}</span></div>`;
+        }
+        return `<div class="leading-relaxed">${safeSeg}</div>`;
+      };
+
+      const rowsHtml = segments.map(renderRow).join('');
+      return segments.length > 1 ? `<div class="space-y-1.5">${rowsHtml}</div>` : rowsHtml;
     }
 
     function hasVietnameseProse(str) {
@@ -3146,7 +3185,7 @@
               <span>${formatMathHtml(c.name || c.criterion_id)}</span>
               <span class="font-mono shrink-0">${earnedPt}/${maxPt}đ</span>
             </div>
-            <p class="text-[11px] text-slate-300 mt-1 leading-relaxed">${formatStructuredFeedbackHtml(c.feedback || '')}</p>
+            <div class="text-[11px] text-slate-300 mt-1 leading-relaxed">${formatStructuredFeedbackHtml(c.feedback || '')}</div>
           `;
           group.appendChild(item);
         });
@@ -3231,7 +3270,7 @@
             <span class="text-[11px] font-extrabold uppercase tracking-wider text-indigo-300"><i class="fa-solid fa-clipboard-check mr-1.5"></i>Nhận xét tổng quát</span>
             ${statBadge}
           </div>
-          <p class="text-xs text-slate-200 leading-relaxed">${formatStructuredFeedbackHtml(overallText)}</p>
+          <div class="text-xs text-slate-200 leading-relaxed space-y-1.5">${formatStructuredFeedbackHtml(overallText)}</div>
         `;
       }
 

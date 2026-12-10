@@ -1592,6 +1592,7 @@ async def grade_multipage_submission_async(
 
     rubric = _resolve_rubric(exam_id, rubric_json)
     strictness = normalize_grading_strictness(grading_strictness)
+    persist_flag = bool(persist)
     secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     provider_hint = _ai_ctx.config.provider if _ai_ctx.config else ""
     worker_ctx = contextvars.copy_context()
@@ -1605,7 +1606,7 @@ async def grade_multipage_submission_async(
                 pages_bytes=pages_bytes,
                 rubric=rubric,
                 student_name=student_name,
-                persist=False,
+                persist=persist_flag,
                 page_filenames=page_filenames,
                 progress_callback=lambda st, pct, det, done_p, tot_p: _update_stateless_job_progress(
                     job_id, st, pct, det, done_p, tot_p
@@ -1613,6 +1614,9 @@ async def grade_multipage_submission_async(
                 cancel_event=cancel_ev,
                 grading_strictness=strictness,
             )
+            if persist_flag:
+                db.save_submission(record)
+                SUBMISSION_DB[record.submission_id] = record
             _finish_stateless_job_success(job_id, record.model_dump(mode="json"))
         except Exception as exc:
             _finish_stateless_job_error(job_id, exc, secret_val, provider_hint)
@@ -1664,6 +1668,7 @@ async def grade_folder_smart_upload_async(
 
     rubric = _resolve_rubric(exam_id, rubric_json)
     strictness = normalize_grading_strictness(grading_strictness)
+    persist_flag = bool(persist)
     secret_val = _ai_ctx.config.effective_secret if _ai_ctx.config else ""
     provider_hint = _ai_ctx.config.provider if _ai_ctx.config else ""
     worker_ctx = contextvars.copy_context()
@@ -1676,13 +1681,17 @@ async def grade_folder_smart_upload_async(
             batch_res = grade_smart_folder_multistudent(
                 files_data=files_data,
                 rubric=rubric,
-                persist=False,
+                persist=persist_flag,
                 progress_callback=lambda st, pct, det, done_p, tot_p: _update_stateless_job_progress(
                     job_id, st, pct, det, done_p, tot_p
                 ),
                 cancel_event=cancel_ev,
                 grading_strictness=strictness,
             )
+            if persist_flag:
+                for rec in batch_res.students:
+                    db.save_submission(rec)
+                    SUBMISSION_DB[rec.submission_id] = rec
             _finish_stateless_job_success(job_id, batch_res.model_dump(mode="json"))
         except Exception as exc:
             _finish_stateless_job_error(job_id, exc, secret_val, provider_hint)

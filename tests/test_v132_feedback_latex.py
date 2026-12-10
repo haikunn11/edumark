@@ -321,3 +321,85 @@ def test_v132_05_concise_overall_comment():
     assert r"$AB \parallel DC$" in out_llm
     assert len(out_llm) <= 460
 
+
+def test_v132_06_desktop_and_mobile_structured_feedback_layout():
+    import re
+    import shutil
+    import subprocess
+
+    idx_res = client.get("/")
+    mob_res = client.get("/app")
+    assert idx_res.status_code == 200
+    assert mob_res.status_code == 200
+    idx_html = idx_res.text
+    mob_html = mob_res.text
+
+    # 1. Desktop index.html MUST NOT concatenate per-question comments with ' • '
+    assert ".join(' • ')" not in idx_html
+    assert "allComments" not in idx_html
+
+    # 2. Desktop index.html uses holistic overall_comment BEFORE #criteria-list + structured helpers + v1.4.0 parity
+    assert "data.overall_comment" in idx_html
+    assert "Nhận xét tổng quát" in idx_html
+    assert "function formatStructuredFeedbackHtml" in idx_html
+    assert "function formatMathTextForDisplay" in idx_html
+    assert "/static/geometry-renderer.js" in idx_html
+    assert "Gợi ý &amp; Hướng dẫn giải" in idx_html
+    assert idx_html.index('id="ai-feedback-box"') < idx_html.index('id="criteria-list"')
+
+    # 3. Validate syntax and structured row output in Node.js (when available)
+    if shutil.which("node") is not None:
+        for label, html_doc in [("index.html", idx_html), ("mobile.html", mob_html)]:
+            scripts = re.findall(r"<script\b[^>]*>([\s\S]*?)</script>", html_doc, flags=re.IGNORECASE)
+            inline_blocks = [s for s in scripts if s.strip()]
+            assert inline_blocks, f"Expected inline <script> in {label}"
+            joined_js = "\n;\n".join(inline_blocks)
+            chk = subprocess.run(
+                ["node", "--check", "-"],
+                input=joined_js,
+                text=True,
+                capture_output=True,
+                encoding="utf-8",
+            )
+            assert chk.returncode == 0, f"{label} inline JS syntax error: {chk.stderr}"
+
+        # Extract math + structured feedback helpers directly from index.html and mobile.html
+        s_idx_math = idx_html.index("function replaceBalancedSqrt(")
+        e_idx_math = idx_html.index("function formatMathSnippet(")
+        idx_math_block = idx_html[s_idx_math:e_idx_math]
+
+        s_mob_math = mob_html.index("function replaceBalancedSqrt(")
+        e_mob_math = mob_html.index("function hasVietnameseProse(")
+        mob_math_block = mob_html[s_mob_math:e_mob_math]
+
+        node_driver = r"""
+const sample = "Đạt: giải đúng x = 23/20. | Lỗi sai: quên ĐKXĐ $|x - 1| != 0$ ở bước 2. | Khắc phục: bổ sung bước đối chiếu.";
+const out = formatStructuredFeedbackHtml(sample);
+if (!out.includes(">Đạt</span>") || !out.includes(">Lỗi sai</span>") || !out.includes(">Khắc phục</span>")) {
+  throw new Error("Missing structured badges: " + out);
+}
+if (!out.includes("$\\frac{23}{20}$")) {
+  throw new Error("Missing LaTeX fraction: " + out);
+}
+if (!/\$\|x - 1\| \\neq\s+0\$/.test(out)) {
+  throw new Error("Broke absolute value |x - 1|: " + out);
+}
+if (out.includes(" | ")) {
+  throw new Error("Left unsplit pipe separator: " + out);
+}
+console.log("OK");
+"""
+        for label, prefix, esc_def in [
+            ("index.html", idx_math_block, "function escapeHtml(s){return String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));}\n"),
+            ("mobile.html", mob_math_block, "function mobEscapeHtml(s){return String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));}\n"),
+        ]:
+            proc = subprocess.run(
+                ["node", "-e", esc_def + prefix + "\n" + node_driver],
+                text=True,
+                capture_output=True,
+                encoding="utf-8",
+            )
+            assert proc.returncode == 0, f"{label} Node check failed: {proc.stderr}\n{proc.stdout}"
+            assert proc.stdout.strip() == "OK"
+
+
